@@ -13,9 +13,7 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
-import java.net.Inet4Address
 import java.net.InetSocketAddress
-import java.net.NetworkInterface
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
@@ -56,15 +54,6 @@ data class SpeedTestResult(
     val error: String? = null,
 )
 
-data class NetworkInfo(
-    val publicIp: String? = null,
-    val country: String? = null,
-    val countryCode: String? = null,
-    val localIps: List<String> = emptyList(),
-    val viaProxy: Boolean = false,
-    val error: String? = null,
-)
-
 data class TrafficSample(
     val upBytesPerSec: Long = 0L,
     val downBytesPerSec: Long = 0L,
@@ -80,18 +69,42 @@ object ClashApiClient {
             "direct" -> "Direct"
             else -> "Rule"
         }
+        fun open() = (URL("$BASE/configs").openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
+            connectTimeout = 2000
+            readTimeout = 2000
+            instanceFollowRedirects = false
+            useCaches = false
+        }
         return try {
-            val conn = (URL("$BASE/configs").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 2000
-                readTimeout = 2000
-                requestMethod = "PATCH"
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
+            val patch = open()
+            try {
+                patch.requestMethod = "PATCH"
+                patch.doOutput = true
+                patch.setRequestProperty("Content-Type", "application/json")
+                patch.outputStream.use { it.write("""{"mode":"$clashMode"}""".toByteArray(Charsets.UTF_8)) }
+                if (patch.responseCode !in 200..299) return false
+            } finally {
+                patch.disconnect()
             }
-            conn.outputStream.use { it.write("""{"mode":"$clashMode"}""".toByteArray(Charsets.UTF_8)) }
-            val ok = conn.responseCode in 200..299
-            conn.disconnect()
-            ok
+            // The controller can acknowledge a mode it did not apply.
+            val check = open()
+            try {
+                if (check.responseCode != 200) return false
+                val body = check.inputStream.bufferedReader().use { reader ->
+                    val result = StringBuilder()
+                    val part = CharArray(2048)
+                    while (true) {
+                        val n = reader.read(part)
+                        if (n < 0) break
+                        if (result.length + n > 64 * 1024) return false
+                        result.append(part, 0, n)
+                    }
+                    result.toString()
+                }
+                JSONObject(body).optString("mode").equals(clashMode, ignoreCase = true)
+            } finally {
+                check.disconnect()
+            }
         } catch (_: Exception) {
             false
         }
@@ -104,7 +117,7 @@ object ClashApiClient {
     fun streamTraffic(onSample: (TrafficSample) -> Unit, isActive: () -> Boolean) {
         var conn: HttpURLConnection? = null
         try {
-            conn = (URL("$BASE/traffic").openConnection() as HttpURLConnection).apply {
+            conn = (URL("$BASE/traffic").openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
                 connectTimeout = 3000
                 readTimeout = 4000
                 requestMethod = "GET"
@@ -118,7 +131,7 @@ object ClashApiClient {
                     val json = runCatching { JSONObject(trimmed) }.getOrNull() ?: continue
                     val up = json.optLong("up", 0L).coerceAtLeast(0L)
                     val down = json.optLong("down", 0L).coerceAtLeast(0L)
-                    onSample(TrafficSample(up, down))
+                    if (isActive()) onSample(TrafficSample(up, down))
                 }
             }
         } catch (_: Exception) {
@@ -154,7 +167,7 @@ object LatencyTester {
     ) = coroutineScope {
         val semaphore = Semaphore(MAX_CONCURRENCY)
         nodes.map { node ->
-            async(Dispatchers.IO) {
+            async {
                 semaphore.withPermit {
                     onStart(node.id)
                     val result = measureOne(node)
@@ -162,81 +175,6 @@ object LatencyTester {
                 }
             }
         }.awaitAll()
-    }
-}
-
-/** Honest local & public IP inspection (never fabricates addresses). */
-object NetworkInspector {
-    fun getLocalIps(): List<String> {
-        val ips = mutableListOf<String>()
-        try {
-            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
-            while (interfaces.hasMoreElements()) {
-                val iface = interfaces.nextElement()
-                if (!iface.isUp || iface.isLoopback || iface.isVirtual) continue
-                val name = iface.name.lowercase()
-                if (name.startsWith("tun") || name.startsWith("dummy") || name.startsWith("rmnet_ipa")) continue
-                val addrs = iface.inetAddresses
-                while (addrs.hasMoreElements()) {
-                    val addr = addrs.nextElement()
-                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
-                        val ip = addr.hostAddress ?: continue
-                        if (ip != "172.19.0.1") ips += ip
-                    }
-                }
-            }
-        } catch (_: Throwable) {
-        }
-        return ips.distinct()
-    }
-
-    suspend fun inspect(useProxy: Boolean = false): NetworkInfo = withContext(Dispatchers.IO) {
-        val localIps = getLocalIps()
-        var conn: HttpURLConnection? = null
-        try {
-            val url = URL("https://ipwho.is/")
-            val opened = if (useProxy) {
-                val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", ConfigBuilder.LOCAL_MIXED_PORT))
-                url.openConnection(proxy)
-            } else {
-                url.openConnection()
-            }
-            conn = (opened as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "SuperVPN-Android/0.2")
-            }
-            if (conn.responseCode !in 200..299) {
-                return@withContext NetworkInfo(
-                    localIps = localIps,
-                    viaProxy = useProxy,
-                    error = if (useProxy) "代理不可达（HTTP ${conn.responseCode}）" else "检测失败（HTTP ${conn.responseCode}）",
-                )
-            }
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val json = JSONObject(body)
-            if (json.has("success") && !json.optBoolean("success", true)) {
-                return@withContext NetworkInfo(localIps = localIps, viaProxy = useProxy, error = "出口 IP 检测不可用")
-            }
-            val ip = json.optString("ip").takeIf { it.isNotBlank() }
-                ?: return@withContext NetworkInfo(localIps = localIps, viaProxy = useProxy, error = "未返回出口 IP")
-            NetworkInfo(
-                publicIp = ip,
-                country = json.optString("country").takeIf { it.isNotBlank() },
-                countryCode = json.optString("country_code").takeIf { it.isNotBlank() },
-                localIps = localIps,
-                viaProxy = useProxy,
-            )
-        } catch (_: Throwable) {
-            NetworkInfo(
-                localIps = localIps,
-                viaProxy = useProxy,
-                error = if (useProxy) "代理线路不通，点击重试或查看日志" else "检测失败，点击重试",
-            )
-        } finally {
-            runCatching { conn?.disconnect() }
-        }
     }
 }
 
@@ -264,7 +202,7 @@ object SpeedTester {
             requestMethod = "GET"
             useCaches = false
             setRequestProperty("Cache-Control", "no-cache")
-            setRequestProperty("User-Agent", "SuperVPN-Android/0.2")
+            setRequestProperty("User-Agent", "SuperVPN-Android/0.3")
         }
     }
 
@@ -283,7 +221,7 @@ object SpeedTester {
                 }
                 lastErr = "HTTP $code"
             } catch (e: Exception) {
-                lastErr = e.message ?: "连接超时"
+                lastErr = "请求超时或线路不可达"
             } finally {
                 runCatching { conn?.disconnect() }
             }
@@ -301,6 +239,16 @@ object SpeedTester {
             0
         }
         return avg to jitter
+    }
+
+    internal fun downloadEndpoints(targetBytes: Long) = buildList {
+        add("https://speed.cloudflare.com/__down?bytes=$targetBytes")
+        if (targetBytes <= 10L * 1024L * 1024L) add("https://cachefly.cachefly.net/10mb.test")
+    }
+
+    internal fun completeDownload(bytes: Long, targetBytes: Long, contentType: String?): Boolean {
+        val type = contentType.orEmpty().substringBefore(';').trim().lowercase()
+        return bytes == targetBytes && bytes > 0 && type !in setOf("text/html", "application/xhtml+xml", "application/json")
     }
 
     /**
@@ -350,10 +298,7 @@ object SpeedTester {
             )
         }
 
-        val endpoints = listOf(
-            "https://speed.cloudflare.com/__down?bytes=$targetBytes",
-            "https://cachefly.cachefly.net/10mb.test",
-        )
+        val endpoints = downloadEndpoints(targetBytes)
         var lastError: String? = null
         val speedPoints = mutableListOf<Long>()
 
@@ -417,8 +362,8 @@ object SpeedTester {
                 val finalPeak = maxOf(peakSpeed, avgSpeed)
                 if (speedPoints.isEmpty() && avgSpeed > 0L) speedPoints += avgSpeed
 
-                if (totalRead <= 0L) {
-                    lastError = "未收到测速数据"
+                if (!completeDownload(totalRead, targetBytes, conn.contentType)) {
+                    lastError = "测速响应无效或下载未完成，请稍后重试"
                     continue
                 }
 
@@ -435,7 +380,7 @@ object SpeedTester {
                     error = if (!ctx.isActive) "测速已中断" else null,
                 )
             } catch (e: Exception) {
-                lastError = if (!ctx.isActive) "测速已取消" else (e.message ?: "网络测速失败")
+                lastError = if (!ctx.isActive) "测速已取消" else "网络测速失败，请检查网络或更换节点"
             } finally {
                 runCatching { conn?.disconnect() }
             }

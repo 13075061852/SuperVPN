@@ -1,8 +1,13 @@
 package app.supervpn.android.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,35 +19,30 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Surface
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,12 +51,22 @@ import androidx.compose.ui.unit.sp
 val CardRadius = 10.dp
 val SectionGap = 12.dp
 
+/** Keep the boundary in the same place when the first row moves under the toolbar. */
+@Composable
+internal fun ScrollDivider(scrolled: Boolean) {
+    val color = animateColorAsState(
+        if (scrolled) LocalSuperVpnColors.current.divider else Color.Transparent,
+        tween(150), label = "顶部边线",
+    )
+    HorizontalDivider(thickness = 0.8.dp, color = color.value)
+}
+
 @Composable
 fun OutlinedCardBox(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     borderColor: Color = MaterialTheme.colorScheme.outline,
-    contentPadding: Int = 14,
+    contentPadding: Int = 12,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Card(
@@ -100,7 +110,7 @@ fun PageTopBar(
     actions: @Composable () -> Unit = {},
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -110,7 +120,7 @@ fun PageTopBar(
             modifier = Modifier.weight(1f),
         ) {
             if (onBack != null) {
-                IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
                     Icon(
                         AppIcons.ArrowBack,
                         contentDescription = "返回",
@@ -137,47 +147,6 @@ fun PageTopBar(
 }
 
 @Composable
-fun BrandFab(
-    icon: ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    loading: Boolean = false,
-    containerColor: Color = Purple,
-    contentColor: Color = Color.White,
-) {
-    FloatingActionButton(
-        onClick = { if (!loading) onClick() },
-        modifier = modifier.size(56.dp),
-        shape = RoundedCornerShape(CardRadius),
-        containerColor = containerColor,
-        contentColor = contentColor,
-        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp, pressedElevation = 6.dp),
-    ) {
-        if (loading) {
-            CircularProgressIndicator(
-                color = contentColor,
-                strokeWidth = 2.2.dp,
-                modifier = Modifier.size(22.dp),
-            )
-        } else {
-            Icon(icon, contentDescription = contentDescription, modifier = Modifier.size(24.dp))
-        }
-    }
-}
-
-@Composable
-fun ToolSectionHeader(title: String) {
-    Text(
-        text = title,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Medium,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
-    )
-}
-
-@Composable
 fun ToolMenuRow(
     icon: ImageVector,
     title: String,
@@ -191,7 +160,7 @@ fun ToolMenuRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -207,7 +176,7 @@ fun ToolMenuRow(
                     modifier = Modifier.size(19.dp),
                 )
             }
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     title,
@@ -219,8 +188,9 @@ fun ToolMenuRow(
                 Text(
                     subtitle,
                     fontSize = 12.sp,
+                    lineHeight = 17.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -238,7 +208,7 @@ fun ToolMenuRow(
         }
         if (showDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = 68.dp, end = 16.dp),
+                modifier = Modifier.padding(start = 62.dp, end = 12.dp),
                 thickness = 0.8.dp,
                 color = ext.divider,
             )
@@ -255,7 +225,9 @@ fun SettingToggleRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth()
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .heightIn(min = 52.dp).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -263,16 +235,16 @@ fun SettingToggleRow(
             Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
-                Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 15.sp)
+                Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 17.sp)
             }
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             enabled = enabled,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = Purple,
+                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
             ),
         )
     }
@@ -319,78 +291,35 @@ fun EmptyStateCard(
     }
 }
 
+/** Reserve space for actions even when a small screen or the keyboard limits form height. */
 @Composable
-fun ImportSourceDialog(
-    title: String = "导入节点或订阅",
-    initialName: String = "",
-    hint: String = "粘贴 HTTPS 订阅地址（支持 Base64 / Clash YAML）或单/多行节点链接",
-    busy: Boolean,
-    error: String?,
+fun FormDialog(
+    title: String,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, content: String) -> Unit,
+    error: String? = null,
+    actions: @Composable RowScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    var name by remember { mutableStateOf(initialName) }
-    var content by remember { mutableStateOf("") }
-    val clipboard = LocalClipboardManager.current
-
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        shape = RoundedCornerShape(CardRadius),
-        title = { Text(title, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("名称（可选）", fontSize = 12.sp) },
-                    placeholder = { Text("例如：工作线路", fontSize = 12.sp) },
-                    singleLine = true,
-                    enabled = !busy,
-                    shape = RoundedCornerShape(CardRadius),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = content,
-                    onValueChange = { content = it },
-                    label = { Text("订阅地址或节点链接", fontSize = 12.sp) },
-                    placeholder = { Text(hint, fontSize = 11.sp) },
-                    minLines = 3,
-                    maxLines = 6,
-                    enabled = !busy,
-                    shape = RoundedCornerShape(CardRadius),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedButton(
-                    onClick = {
-                        clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                            content = it
-                        }
-                    },
-                    enabled = !busy,
-                    shape = RoundedCornerShape(CardRadius),
-                    modifier = Modifier.fillMaxWidth(),
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.padding(12.dp).widthIn(max = 480.dp).fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(CardRadius),
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(AppIcons.Copy, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("从剪贴板粘贴", fontSize = 12.sp)
+                    Text(title, style = MaterialTheme.typography.headlineSmall)
+                    content()
                 }
-                if (error != null) {
-                    Text(error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    content = actions,
+                )
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(name.trim(), content.trim()) },
-                enabled = !busy && content.isNotBlank(),
-                shape = RoundedCornerShape(CardRadius),
-                colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
-            ) {
-                Text(if (busy) "正在导入…" else "导入")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
-        },
-    )
+        }
+    }
 }

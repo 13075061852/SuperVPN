@@ -18,15 +18,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
-val Purple = Color(0xFF7047D7)
+val Purple = Color(0xFF6942D6)
+val SubscriptionPurple = Color(0xFF7047D7)
 val PurpleDark = Color(0xFF5A37B8)
 val PurpleSoft = Color(0xFFEEE8FF)
 val PurpleTint = Color(0xFFF6F2FF)
-val Ink = Color(0xFF252340)
-val Muted = Color(0xFF625D7C)
+val Ink = Color(0xFF201D35)
+val Muted = Color(0xFF69667F)
 val Dim = Color(0xFF706981)
-val Outline = Color(0xFFE4E0EF)
-val CanvasBg = Color(0xFFF7F6FC)
+val Outline = Color(0xFFE7E5F0)
+val CanvasBg = Color(0xFFF6F5FB)
 val Success = Color(0xFF0D7767)
 val SuccessSoft = Color(0xFFE4F5F1)
 val Warning = Color(0xFF8A5B0C)
@@ -71,7 +72,7 @@ private val darkExtended = SuperVpnExtendedColors(
     danger = Color(0xFFFB7185),
     dangerContainer = Color(0xFF3F1924),
     uploadAccent = Color(0xFF2DD4BF),
-    downloadAccent = Color(0xFFA78BFA),
+    downloadAccent = Color(0xFFB69BFF),
     cardElevated = Color(0xFF221D32),
     divider = Color(0xFF2A253B),
 )
@@ -90,6 +91,8 @@ private val light = lightColorScheme(
     background = CanvasBg,
     onBackground = Ink,
     surface = Color.White,
+    surfaceContainerHigh = Color.White,
+    surfaceContainer = Color(0xFFF8F6FF),
     onSurface = Ink,
     surfaceVariant = Color(0xFFF1EEF9),
     onSurfaceVariant = Muted,
@@ -110,13 +113,15 @@ private val dark = darkColorScheme(
     onSecondary = Color(0xFF1E1342),
     secondaryContainer = Color(0xFF261E3D),
     onSecondaryContainer = Color(0xFFE6DEFF),
-    background = Color(0xFF110F18),
+    background = Color(0xFF12111D),
     onBackground = Color(0xFFF1EEF9),
-    surface = Color(0xFF191623),
+    surface = Color(0xFF1D1B2B),
+    surfaceContainerHigh = Color(0xFF211E32),
+    surfaceContainer = Color(0xFF211E32),
     onSurface = Color(0xFFF1EEF9),
     surfaceVariant = Color(0xFF252034),
-    onSurfaceVariant = Color(0xFFA9A2BF),
-    outline = Color(0xFF312B45),
+    onSurfaceVariant = Color(0xFFBAB5D0),
+    outline = Color(0xFF363249),
     outlineVariant = Color(0xFF282339),
     error = Color(0xFFFB7185),
     onError = Color(0xFF420D1A),
@@ -132,6 +137,9 @@ private val typography = Typography(
     bodySmall = TextStyle(fontSize = 12.sp),
     labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
     labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+    bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 21.sp),
+    headlineMedium = TextStyle(fontSize = 23.sp, fontWeight = FontWeight.SemiBold),
 )
 
 @Composable

@@ -99,10 +99,18 @@ class AndroidFeaturesTest {
         // More specific subdomains must precede parent domain
         assertEquals(listOf("ads.example.com" to "reject", "api.example.com" to "proxy", "example.com" to "direct"), domainRules)
 
-        // Direct domains sync to bootstrap DNS rule
+        // A more specific proxy or block must take priority over a direct parent in DNS too.
         val dnsRules = config.getJSONObject("dns").getJSONArray("rules")
-        assertEquals(2, dnsRules.length())
-        assertEquals("example.com", dnsRules.getJSONObject(1).getJSONArray("domain_suffix").getString(0))
+        val dnsDomains = (0 until dnsRules.length()).mapNotNull { index ->
+            val rule = dnsRules.getJSONObject(index)
+            if (rule.optString("clash_mode") != "Rule") return@mapNotNull null
+            val domain = rule.optJSONArray("domain_suffix")?.getString(0) ?: return@mapNotNull null
+            domain to rule.optString("server", rule.optString("action"))
+        }
+        assertEquals(listOf(
+            "ads.example.com" to "reject", "api.example.com" to "node-dns",
+            "api.example.com" to "predefined", "api.example.com" to "remote", "example.com" to "bootstrap",
+        ), dnsDomains)
 
         // IPv6 disabled => single IPv4 TUN address and ipv4_only DNS strategy
         assertEquals(1, config.getJSONArray("inbounds").getJSONObject(0).getJSONArray("address").length())

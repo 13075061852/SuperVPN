@@ -10,81 +10,78 @@ import android.os.Bundle
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import app.supervpn.android.data.ConfigBuilder
 import app.supervpn.android.data.CrashGuard
-import app.supervpn.android.data.LinkParser
 import app.supervpn.android.data.Runtime
-import app.supervpn.android.data.Subscription
-import app.supervpn.android.data.SubscriptionFetcher
+import app.supervpn.android.data.needsAppSelection
+import app.supervpn.android.data.safeMessage
 import app.supervpn.android.service.SuperVpnService
-import app.supervpn.android.ui.AppIcons
-import app.supervpn.android.ui.CardRadius
-import app.supervpn.android.ui.DashboardScreen
-import app.supervpn.android.ui.ImportSourceDialog
-import app.supervpn.android.ui.LocalSuperVpnColors
-import app.supervpn.android.ui.NodesScreen
-import app.supervpn.android.ui.SubscriptionsScreen
-import app.supervpn.android.ui.SuperVpnTheme
-import app.supervpn.android.ui.ToolDestination
-import app.supervpn.android.ui.ToolsScreen
+import app.supervpn.android.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.URI
-import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     private var pendingStartAfterConsent = false
 
     private val consentLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == Activity.RESULT_OK && pendingStartAfterConsent) {
-            startTunnel()
-        }
+        val start = pendingStartAfterConsent
         pendingStartAfterConsent = false
+        if (start && result.resultCode == Activity.RESULT_OK) startTunnel()
+        else if (start) Runtime.lastError = "未获得 VPN 授权，请点击连接后允许系统请求"
     }
 
-    private val notificationLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val notificationLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (pendingStartAfterConsent) {
+            pendingStartAfterConsent = false
+            prepareVpn()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("pendingStart", pendingStartAfterConsent)
+        super.onSaveInstanceState(outState)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingStartAfterConsent = savedInstanceState?.getBoolean("pendingStart") == true
         try {
             val previousCrash = CrashGuard.read(this)
             setContent {
@@ -100,16 +97,8 @@ class MainActivity : ComponentActivity() {
                                     stopService(Intent(this, SuperVpnService::class.java))
                                 }
                             },
-                            onReconnect = { connect() },
                         )
                     }
-                }
-            }
-            window?.decorView?.post {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    runCatching { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
                 }
             }
         } catch (t: Throwable) {
@@ -123,53 +112,70 @@ class MainActivity : ComponentActivity() {
         val view = TextView(this).apply {
             setPadding(40, 64, 40, 64)
             textSize = 13f
-            text = "SuperVPN 启动遇到异常：\n\n${error.javaClass.name}: ${error.message}\n\n" +
-                error.stackTraceToString().take(4000)
+            text = safeMessage("SuperVPN 启动遇到异常：\n\n${error.javaClass.name}: ${error.message}\n\n" +
+                error.stackTraceToString()).take(4000)
         }
         scroll.addView(view)
         setContentView(scroll)
     }
 
     private fun connect() {
-        val node = Runtime.selectedNode()
-        if (node == null) {
+        if (pendingStartAfterConsent || Runtime.busy || Runtime.modeBusy) return
+        if (Runtime.selectedNode() == null) {
             Runtime.lastError = "请先添加并选择节点"
             return
         }
-        val prepared = VpnService.prepare(this)
-        if (prepared != null) {
-            pendingStartAfterConsent = true
-            consentLauncher.launch(prepared)
-            return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            val prefs = getSharedPreferences("permission_prompts", MODE_PRIVATE)
+            if (!prefs.getBoolean("notifications", false)) {
+                prefs.edit().putBoolean("notifications", true).apply()
+                pendingStartAfterConsent = true
+                runCatching { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                    .onSuccess { return }
+                pendingStartAfterConsent = false
+            }
         }
-        startTunnel()
+        prepareVpn()
+    }
+
+    private fun prepareVpn() {
+        try {
+            val prepared = VpnService.prepare(this)
+            if (prepared != null) {
+                pendingStartAfterConsent = true
+                consentLauncher.launch(prepared)
+            } else startTunnel()
+        } catch (_: Exception) {
+            pendingStartAfterConsent = false
+            Runtime.lastError = "无法申请 VPN 权限，请检查系统设置"
+        }
     }
 
     private fun startTunnel() {
         val node = Runtime.selectedNode() ?: return
-        val config = try {
-            ConfigBuilder.build(Runtime.data, node)
-        } catch (e: Exception) {
-            Runtime.lastError = e.message ?: "配置生成失败"
+        val settings = Runtime.data.settings
+        if (settings.needsAppSelection { true }) {
+            Runtime.needsAppSelection = true
             return
         }
         val intent = Intent(this, SuperVpnService::class.java)
             .setAction(SuperVpnService.ACTION_START)
-            .putExtra(SuperVpnService.EXTRA_CONFIG, config)
             .putExtra(SuperVpnService.EXTRA_NODE_ID, node.id)
-            .putExtra(SuperVpnService.EXTRA_NODE_NAME, node.name)
-        ContextCompat.startForegroundService(this, intent)
+        runCatching { ContextCompat.startForegroundService(this, intent) }
+            .onFailure { Runtime.lastError = "无法启动 VPN 服务，请检查系统权限后重试" }
     }
 }
 
 private enum class AppTab(val label: String) {
-    Dashboard("仪表盘"),
-    Proxies("代理"),
-    Profiles("配置"),
+    Dashboard("首页"),
+    Proxies("节点"),
+    Profiles("订阅"),
     Tools("工具");
 
     fun iconVector(): ImageVector = when (this) {
-        Dashboard -> AppIcons.DashboardGrid
+        Dashboard -> AppIcons.Home
         Proxies -> AppIcons.Nodes
         Profiles -> AppIcons.Subscriptions
         Tools -> AppIcons.Tools
@@ -181,94 +187,183 @@ internal fun SuperVpnApp(
     initialCrashReport: String?,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
-    onReconnect: () -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    val ext = LocalSuperVpnColors.current
-
-    var currentTab by remember { mutableStateOf(AppTab.Dashboard) }
-    var toolDestination by remember { mutableStateOf(ToolDestination.Menu) }
-    var proxyFilterGroupId by remember { mutableStateOf<String?>(null) }
-    var showImportDialog by remember { mutableStateOf(false) }
-    var importBusy by remember { mutableStateOf(false) }
-    var importError by remember { mutableStateOf<String?>(null) }
+    val messages = remember { SnackbarHostState() }
+    val screens = rememberSaveableStateHolder()
+    var currentTab by rememberSaveable { mutableStateOf(AppTab.Dashboard) }
+    var toolDestination by rememberSaveable { mutableStateOf(ToolDestination.Menu) }
+    var toolFromHome by rememberSaveable { mutableStateOf(false) }
+    var nodeSource by rememberSaveable { mutableStateOf<String?>(null) }
+    var nodeKey by rememberSaveable { mutableIntStateOf(0) }
+    var returnTo by rememberSaveable { mutableStateOf(AppTab.Dashboard) }
+    var importAction by remember { mutableStateOf<ImportAction?>(null) }
     var crashReport by remember { mutableStateOf(initialCrashReport) }
+    var checkingApps by remember { mutableStateOf(false) }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            Column {
-                HorizontalDivider(thickness = 0.8.dp, color = ext.divider)
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 0.dp,
-                ) {
-                    AppTab.entries.forEach { tab ->
-                        val selected = currentTab == tab
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                if (tab == AppTab.Tools && currentTab == AppTab.Tools) {
-                                    toolDestination = ToolDestination.Menu
-                                } else if (tab == AppTab.Tools) {
-                                    toolDestination = ToolDestination.Menu
-                                }
-                                currentTab = tab
-                            },
-                            icon = {
-                                Icon(
-                                    tab.iconVector(),
-                                    contentDescription = tab.label,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            },
-                            label = { Text(tab.label, fontSize = 11.sp) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            ),
-                        )
+    fun requestConnection() {
+        if (Runtime.connected || checkingApps || Runtime.busy || Runtime.modeBusy) return
+        val settings = Runtime.data.settings
+        if (settings.perAppMode != "only") {
+            onConnect()
+            return
+        }
+        val session = Runtime.session
+        checkingApps = true
+        scope.launch {
+            try {
+                val needsSelection = withContext(Dispatchers.IO) {
+                    settings.needsAppSelection { pkg ->
+                        @Suppress("DEPRECATION")
+                        runCatching { context.packageManager.getApplicationInfo(pkg, 0).enabled }.getOrDefault(false)
                     }
                 }
+                if (session != Runtime.session || settings != Runtime.data.settings || Runtime.busy || Runtime.modeBusy) return@launch
+                if (needsSelection) Runtime.needsAppSelection = true else onConnect()
+            } finally {
+                checkingApps = false
+            }
+        }
+    }
+
+    fun showNodes(source: String?) {
+        returnTo = if (currentTab == AppTab.Profiles) AppTab.Profiles else AppTab.Dashboard
+        screens.removeState(AppTab.Proxies.name)
+        nodeKey++
+        nodeSource = source
+        currentTab = AppTab.Proxies
+    }
+
+    fun select(tab: AppTab) {
+        if (tab == AppTab.Tools) {
+            toolFromHome = false
+            toolDestination = ToolDestination.Menu
+        }
+        returnTo = AppTab.Dashboard
+        currentTab = tab
+    }
+
+    val connectionError = Runtime.lastError
+    LaunchedEffect(connectionError) {
+        if (currentTab != AppTab.Dashboard && connectionError != null) {
+            if (messages.showSnackbar(connectionError, actionLabel = "查看首页", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) {
+                select(AppTab.Dashboard)
+            }
+        }
+    }
+    val saveError = Runtime.saveError
+    LaunchedEffect(saveError) {
+        if (saveError != null) {
+            messages.showSnackbar(saveError)
+            Runtime.saveError = null
+        }
+    }
+    BackHandler(enabled = currentTab != AppTab.Dashboard) {
+        select(if (currentTab == AppTab.Proxies) returnTo else AppTab.Dashboard)
+    }
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(messages) },
+        bottomBar = {
+            if (WindowInsets.ime.getBottom(LocalDensity.current) == 0) {
+                BottomTabs(currentTab, ::select)
             }
         },
     ) { padding ->
-        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-            when (currentTab) {
-                AppTab.Dashboard -> DashboardScreen(
-                    onConnect = onConnect,
-                    onDisconnect = onDisconnect,
-                    onReconnect = onReconnect,
-                    onOpenNodes = {
-                        proxyFilterGroupId = null
-                        currentTab = AppTab.Proxies
-                    },
-                    onOpenImport = { importError = null; showImportDialog = true },
-                )
-                AppTab.Proxies -> NodesScreen(
-                    initialGroupId = proxyFilterGroupId,
-                    onOpenImport = { importError = null; showImportDialog = true },
-                    onSwitchConnectedNode = onReconnect,
-                )
-                AppTab.Profiles -> SubscriptionsScreen(
-                    onOpenImport = { importError = null; showImportDialog = true },
-                    onSelectSubscription = { subId ->
-                        proxyFilterGroupId = subId
-                        currentTab = AppTab.Proxies
-                    },
-                )
-                AppTab.Tools -> ToolsScreen(
-                    destination = toolDestination,
-                    onNavigate = { toolDestination = it },
-                    onSwitchConnectedNode = onReconnect,
-                )
+        AnimatedContent(
+            targetState = currentTab,
+            transitionSpec = {
+                (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 60 }) togetherWith fadeOut(tween(110))
+            },
+            label = "主页面切换",
+            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(),
+        ) { tab ->
+            screens.SaveableStateProvider(tab.name) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    Box(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
+                        when (tab) {
+                            AppTab.Dashboard -> DashboardScreen(
+                                onConnect = ::requestConnection,
+                                onDisconnect = onDisconnect,
+                                onOpenNodes = { showNodes(null) },
+                                onOpenImport = { importAction = ImportAction.Edit },
+                                onQuickImport = { importAction = it },
+                                onOpenTool = {
+                                    toolDestination = it
+                                    toolFromHome = true
+                                    currentTab = AppTab.Tools
+                                },
+                            )
+                            AppTab.Proxies -> key(nodeKey) {
+                                NodesScreen(
+                                    initialGroupId = nodeSource,
+                                    onOpenImport = { importAction = ImportAction.Edit },
+                                )
+                            }
+                            AppTab.Profiles -> SubscriptionsScreen(
+                                onOpenImport = { importAction = ImportAction.Edit },
+                                onSelectSubscription = { showNodes(it) },
+                                messages = messages,
+                            )
+                            AppTab.Tools -> ToolsScreen(
+                                destination = toolDestination,
+                                onNavigate = {
+                                    if (it == ToolDestination.Menu && toolFromHome) select(AppTab.Dashboard)
+                                    else toolDestination = it
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+
+    if (Runtime.needsAppSelection && Runtime.data.settings.perAppMode == "only") {
+        AlertDialog(
+            onDismissRequest = { Runtime.needsAppSelection = false },
+            shape = RoundedCornerShape(CardRadius),
+            title = { Text("没有可接管的应用", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text(
+                    "应用分流设为「仅限选中」，但没有可用的已选应用。请重新选择，或切换到「全部应用」并连接。切换后，除 SuperVPN 自身外的应用都将按当前出站模式联网。",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !Runtime.busy && !Runtime.modeBusy,
+                    onClick = {
+                        Runtime.needsAppSelection = false
+                        if (Runtime.setPerAppConfig("all", Runtime.data.settings.perAppPackages)) requestConnection()
+                    },
+                ) { Text("使用全部应用并连接") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    Runtime.needsAppSelection = false
+                    // A previously saved website tab must not override this direct link.
+                    screens.removeState(AppTab.Tools.name)
+                    toolDestination = ToolDestination.AccessControl
+                    toolFromHome = true
+                    currentTab = AppTab.Tools
+                }) { Text("选择应用") }
+            },
+        )
+    }
+
+    importAction?.let { action ->
+        ImportSourceDialog(
+            initialAction = action,
+            onDismiss = { importAction = null },
+            onImported = { group, summary ->
+                importAction = null
+                showNodes(group)
+                scope.launch { messages.showSnackbar(summary) }
+            },
+        )
     }
 
     crashReport?.let { report ->
@@ -299,79 +394,47 @@ internal fun SuperVpnApp(
             },
         )
     }
+}
 
-    if (showImportDialog) {
-        ImportSourceDialog(
-            busy = importBusy,
-            error = importError,
-            onDismiss = { showImportDialog = false; importError = null },
-            onConfirm = { customName, content ->
-                importError = null
-                if (SubscriptionFetcher.looksLikeSubscriptionUrl(content)) {
-                    scope.launch {
-                        importBusy = true
-                        val result = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val payload = SubscriptionFetcher.fetchWithMetadata(content)
-                                val parsed = SubscriptionFetcher.parse(payload.body)
-                                Triple(payload, parsed, runCatching { URI(content).host }.getOrNull())
-                            }
+@Composable
+private fun BottomTabs(current: AppTab, select: (AppTab) -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars)) {
+            HorizontalDivider(color = LocalSuperVpnColors.current.divider, thickness = 0.8.dp)
+            Row(Modifier.fillMaxWidth().selectableGroup()) {
+                AppTab.entries.forEach { tab ->
+                    val selected = tab == current
+                    val tint by animateColorAsState(
+                        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tween(180), label = "导航颜色",
+                    )
+                    val scale by animateFloatAsState(
+                        if (selected) 1f else 0.94f, tween(160), label = "导航图标",
+                    )
+                    val bg by animateColorAsState(
+                        if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        tween(200), label = "导航选中",
+                    )
+                    Column(
+                        Modifier.weight(1f)
+                            .selectable(selected, role = Role.Tab) { select(tab) }
+                            .padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Box(
+                            Modifier.size(48.dp, 30.dp).background(bg, RoundedCornerShape(CardRadius)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(tab.iconVector(), null, Modifier.size(22.dp).graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                            }, tint = tint)
                         }
-                        importBusy = false
-                        result.fold(
-                            onSuccess = { (payload, parsed, host) ->
-                                val id = UUID.randomUUID().toString()
-                                val name = customName.ifEmpty { payload.suggestedName ?: host ?: "订阅" }
-                                Runtime.applySubscription(
-                                    Subscription(
-                                        id = id,
-                                        url = content,
-                                        name = name,
-                                        count = parsed.nodes.size,
-                                        updatedAt = System.currentTimeMillis(),
-                                        usage = payload.usage,
-                                    ),
-                                    parsed.nodes.map { it.copy(subscriptionId = id) },
-                                )
-                                Runtime.appendLog("订阅「$name」导入成功：${parsed.nodes.size} 个节点，跳过 ${parsed.skipped}")
-                                showImportDialog = false
-                                proxyFilterGroupId = id
-                                currentTab = AppTab.Proxies
-                            },
-                            onFailure = { err ->
-                                importError = err.message ?: "订阅导入失败"
-                            },
-                        )
-                    }
-                } else {
-                    val lines = content.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toList()
-                    if (lines.isEmpty()) {
-                        importError = "请输入有效的订阅地址或节点链接"
-                        return@ImportSourceDialog
-                    }
-                    val parsedNodes = mutableListOf<app.supervpn.android.data.Node>()
-                    var firstError: String? = null
-                    for (line in lines) {
-                        runCatching { LinkParser.parse(line) }.fold(
-                            onSuccess = { node ->
-                                val named = if (lines.size == 1 && customName.isNotEmpty()) node.copy(name = customName) else node
-                                parsedNodes += named
-                            },
-                            onFailure = { if (firstError == null) firstError = it.message },
-                        )
-                    }
-                    if (parsedNodes.isEmpty()) {
-                        importError = firstError ?: "节点链接格式无效"
-                    } else {
-                        if (parsedNodes.size == 1) Runtime.addNode(parsedNodes.first())
-                        else Runtime.addNodes(parsedNodes)
-                        Runtime.appendLog("已导入 ${parsedNodes.size} 个手动节点" + if (parsedNodes.size < lines.size) "（跳过 ${lines.size - parsedNodes.size} 条无效链接）" else "")
-                        showImportDialog = false
-                        proxyFilterGroupId = null
-                        currentTab = AppTab.Proxies
+                        Text(tab.label, color = tint, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                     }
                 }
-            },
-        )
+            }
+        }
     }
 }

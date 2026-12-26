@@ -31,6 +31,24 @@ object AppIcons {
             )
         }.build()
 
+    val Brand: ImageVector by lazy {
+        strokeIcon("Brand") {
+            moveTo(20f, 4f); lineTo(9f, 4f); lineTo(4f, 12f); lineTo(16f, 12f)
+            lineTo(11f, 20f); lineTo(3f, 20f)
+            moveTo(16f, 4f); lineTo(21f, 4f); lineTo(21f, 9f)
+            moveTo(8f, 20f); lineTo(3f, 20f); lineTo(3f, 15f)
+        }
+    }
+
+    val Home: ImageVector by lazy {
+        strokeIcon("Home") {
+            moveTo(3.5f, 10f); lineTo(12f, 3f); lineTo(20.5f, 10f); lineTo(20.5f, 19f)
+            quadTo(20.5f, 21f, 18.5f, 21f); lineTo(5.5f, 21f); quadTo(3.5f, 21f, 3.5f, 19f)
+            close()
+            moveTo(10f, 16.5f); lineTo(14f, 16.5f)
+        }
+    }
+
     val Dashboard: ImageVector by lazy {
         strokeIcon("Dashboard") {
             moveTo(4f, 13f)
@@ -62,8 +80,11 @@ object AppIcons {
 
     val Subscriptions: ImageVector by lazy {
         strokeIcon("Subscriptions") {
-            moveTo(3f, 7f); lineTo(9f, 7f); lineTo(11f, 9f); lineTo(21f, 9f)
-            lineTo(21f, 19f); lineTo(3f, 19f); close()
+            moveTo(5f, 5f); lineTo(9f, 5f); lineTo(11.5f, 7.5f); lineTo(19f, 7.5f)
+            curveTo(20.1f, 7.5f, 21f, 8.4f, 21f, 9.5f); lineTo(21f, 17f)
+            curveTo(21f, 18.1f, 20.1f, 19f, 19f, 19f); lineTo(5f, 19f)
+            curveTo(3.9f, 19f, 3f, 18.1f, 3f, 17f); lineTo(3f, 7f)
+            curveTo(3f, 5.9f, 3.9f, 5f, 5f, 5f); close()
         }
     }
 

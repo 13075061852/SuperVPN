@@ -8,7 +8,7 @@ import java.util.UUID
 /**
  * Zero-dependency, safe Clash YAML `proxies:` parser supporting both flow-style
  * (`- {name: ..., type: ...}`) and block-style multi-line proxy entries.
- * Supports VLESS, Trojan, Shadowsocks (ss), Hysteria2, and AnyTLS.
+ * Supports VLESS, Trojan, Shadowsocks (ss), Hysteria2, AnyTLS, SOCKS5 and HTTP(S).
  */
 object ClashParser {
     private val unsupportedExtensions = setOf(
@@ -18,6 +18,16 @@ object ClashParser {
     fun isClashYaml(body: String): Boolean =
         Regex("^\\s*proxies\\s*:", RegexOption.MULTILINE).containsMatchIn(body)
 
+    /** The secondary response can contain unsupported proxies. Read only the plan labels. */
+    internal fun metadata(body: String): SubscriptionUsage? {
+        var usage: SubscriptionUsage? = null
+        for (entry in extractProxyMaps(body).take(2000)) {
+            val name = entry["name"] as? String ?: continue
+            usage = usage.withFallback(usageFromName(name))
+        }
+        return usage
+    }
+
     fun parse(body: String): SubscriptionResult {
         val rawEntries = extractProxyMaps(body)
         if (rawEntries.isEmpty() || rawEntries.size > 2000) {
@@ -25,7 +35,13 @@ object ClashParser {
         }
         val nodes = mutableListOf<Node>()
         val failures = mutableMapOf<String, Int>()
+        var usage: SubscriptionUsage? = null
         for (entry in rawEntries) {
+            val hint = (entry["name"] as? String)?.let(::usageFromName)
+            if (hint != null) {
+                usage = usage.withFallback(hint)
+                continue
+            }
             val type = (entry["type"] as? String)?.lowercase()?.trim().orEmpty()
             val protocol = if (type.matches(Regex("^[a-z0-9-]{1,24}$"))) type.uppercase() else "CLASH"
             try {
@@ -38,12 +54,13 @@ object ClashParser {
         if (nodes.isEmpty()) {
             throw SubscriptionException("Clash 订阅中没有可用节点：" + failures.keys.joinToString("；"))
         }
-        return SubscriptionResult(nodes, rawEntries.size, failures.values.sum(), failures)
+        val skipped = failures.values.sum()
+        return SubscriptionResult(nodes, nodes.size + skipped, skipped, failures, usage)
     }
 
     private fun convertProxy(proxy: Map<String, Any?>): Node {
         val type = scalar(proxy["type"]).lowercase()
-        val supportedTypes = setOf("vless", "trojan", "ss", "hysteria2", "hy2", "anytls")
+        val supportedTypes = setOf("socks5", "http", "https", "vless", "trojan", "ss", "hysteria2", "hy2", "anytls")
         if (type !in supportedTypes) {
             throw LinkParseException("暂不支持该 Clash 协议类型")
         }
@@ -61,6 +78,43 @@ object ClashParser {
         val host = rawHost.trim('[', ']')
         val name = scalar(proxy["name"]).take(200).ifEmpty { "$host:$port" }
         val insecure = boolValue(proxy["skip-cert-verify"])
+
+        if (type in setOf("socks5", "http", "https")) {
+            val socks = type == "socks5"
+            val tls = when (scalar(proxy["tls"]).lowercase()) {
+                "", "0", "false" -> type == "https"
+                "1", "true" -> true
+                else -> throw LinkParseException("TLS 参数无效")
+            }
+            val network = scalar(proxy["network"]).lowercase()
+            if ((socks && tls) || network !in setOf("", "tcp") ||
+                listOf("headers", "reality-opts", "ws-opts", "grpc-opts", "client-fingerprint").any { proxy[it] != null }
+            ) throw LinkParseException("此代理扩展暂不支持")
+            val username = scalar(proxy["username"])
+            val password = scalar(proxy["password"])
+            if (username.isEmpty() != password.isEmpty()) throw LinkParseException("认证参数不完整")
+            val outbound = JSONObject().apply {
+                put("type", if (socks) "socks" else "http")
+                put("tag", "proxy")
+                put("server", host)
+                put("server_port", port)
+                if (socks) put("version", "5")
+                if (username.isNotEmpty()) {
+                    put("username", username)
+                    put("password", password)
+                }
+                if (tls) {
+                    val serverName = scalar(proxy["sni"]).ifEmpty { scalar(proxy["servername"]).ifEmpty { host } }
+                    put("tls", JSONObject().put("enabled", true).put("server_name", serverName))
+                }
+            }
+            return Node(
+                id = UUID.randomUUID().toString(), name = name,
+                protocol = if (tls) "HTTPS" else type.uppercase(),
+                host = host, port = port, outbound = outbound,
+                insecureRequested = tls && insecure,
+            )
+        }
 
         if (type == "ss") {
             val cipher = scalar(proxy["cipher"])

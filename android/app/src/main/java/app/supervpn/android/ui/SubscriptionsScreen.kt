@@ -1,7 +1,11 @@
 package app.supervpn.android.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,34 +17,45 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,342 +63,438 @@ import app.supervpn.android.data.NodePresentation
 import app.supervpn.android.data.Runtime
 import app.supervpn.android.data.Subscription
 import app.supervpn.android.data.SubscriptionFetcher
-import kotlinx.coroutines.Dispatchers
+import app.supervpn.android.data.SubscriptionUsage
+import app.supervpn.android.data.expirySortKey
+import app.supervpn.android.data.refreshSubscriptions
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+
+private enum class SourceOrder(val label: String) {
+    Default("默认顺序"),
+    Updated("最近更新"),
+    Count("节点最多"),
+    Expiry("即将到期"),
+}
 
 @Composable
 fun SubscriptionsScreen(
     onOpenImport: () -> Unit,
     onSelectSubscription: (String) -> Unit = {},
+    messages: SnackbarHostState? = null,
 ) {
     val scope = rememberCoroutineScope()
     val data = Runtime.data
-    val activeSubId = Runtime.activeNode()?.subscriptionId
-    var updatingId by remember { mutableStateOf<String?>(null) }
-    var updatingAll by remember { mutableStateOf(false) }
-    var sortMode by remember { mutableStateOf("default") } // "default" | "updated" | "count"
-    var sortMenuExpanded by remember { mutableStateOf(false) }
-    var feedback by remember { mutableStateOf<String?>(null) }
+    val currentId = Runtime.activeNode()?.subscriptionId
+    var order by rememberSaveable { mutableStateOf(SourceOrder.Default) }
+    var menu by remember { mutableStateOf(false) }
+    var updateJob by remember { mutableStateOf<Job?>(null) }
+    var batch by remember { mutableStateOf(emptySet<String>()) }
+    var stopping by remember { mutableStateOf(false) }
+    val busy = batch.isNotEmpty()
+    val failures = remember { mutableStateMapOf<String, String>() }
+    val completed = remember { mutableStateMapOf<String, Boolean>() }
     var renameTarget by remember { mutableStateOf<Subscription?>(null) }
-
-    val sortedSubs = remember(data.subscriptions, sortMode) {
-        when (sortMode) {
-            "updated" -> data.subscriptions.sortedByDescending { it.updatedAt }
-            "count" -> data.subscriptions.sortedByDescending { it.count }
-            else -> data.subscriptions
+    var deleteTarget by remember { mutableStateOf<Subscription?>(null) }
+    var resetTrust by remember { mutableStateOf<Subscription?>(null) }
+    LaunchedEffect(busy, completed.size) {
+        if (!busy && completed.isNotEmpty()) {
+            delay(1600L)
+            completed.clear()
         }
     }
 
-    suspend fun refreshSubscription(sub: Subscription): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
-            val payload = SubscriptionFetcher.fetchWithMetadata(sub.url)
-            val parsed = SubscriptionFetcher.parse(payload.body)
-            val updated = sub.copy(
-                count = parsed.nodes.size,
-                updatedAt = System.currentTimeMillis(),
-                usage = payload.usage ?: sub.usage,
-            )
-            withContext(Dispatchers.Main) {
-                Runtime.applySubscription(updated, parsed.nodes.map { it.copy(subscriptionId = sub.id) })
-                Runtime.appendLog("订阅「${sub.name}」已更新：${parsed.nodes.size} 个节点，跳过 ${parsed.skipped}")
-            }
-            parsed.nodes.size
+    val sorted = remember(data.subscriptions, order) {
+        when (order) {
+            SourceOrder.Default -> data.subscriptions
+            SourceOrder.Updated -> data.subscriptions.sortedByDescending { it.updatedAt }
+            SourceOrder.Count -> data.subscriptions.sortedByDescending { it.count }
+            SourceOrder.Expiry -> data.subscriptions.sortedBy { it.usage?.expirySortKey() ?: Long.MAX_VALUE }
+        }
+    }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(data.subscriptions) {
+        if (data.subscriptions.isEmpty()) return@LaunchedEffect
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(60_000L)
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 92.dp),
-            verticalArrangement = Arrangement.spacedBy(SectionGap),
-        ) {
-            item {
-                PageTopBar(
-                    title = "配置",
-                    actions = {
-                        if (data.subscriptions.isNotEmpty()) {
-                            IconButton(
-                                enabled = !updatingAll && updatingId == null,
-                                onClick = {
-                                    scope.launch {
-                                        updatingAll = true
-                                        feedback = null
-                                        var okCount = 0
-                                        var failCount = 0
-                                        for (sub in data.subscriptions) {
-                                            updatingId = sub.id
-                                            val res = refreshSubscription(sub)
-                                            if (res.isSuccess) okCount++ else failCount++
-                                        }
-                                        updatingId = null
-                                        updatingAll = false
-                                        feedback = "全部更新完成：成功 $okCount，失败 $failCount"
-                                    }
-                                },
-                            ) {
-                                Icon(
-                                    AppIcons.Refresh,
-                                    contentDescription = "全部更新",
-                                    tint = MaterialTheme.colorScheme.onBackground,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                            Box {
-                                IconButton(onClick = { sortMenuExpanded = true }) {
-                                    Icon(
-                                        AppIcons.FilterList,
-                                        contentDescription = "排序方式",
-                                        tint = MaterialTheme.colorScheme.onBackground,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = sortMenuExpanded,
-                                    onDismissRequest = { sortMenuExpanded = false },
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("默认排序") },
-                                        onClick = { sortMode = "default"; sortMenuExpanded = false },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("按最近更新") },
-                                        onClick = { sortMode = "updated"; sortMenuExpanded = false },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("按节点数量") },
-                                        onClick = { sortMode = "count"; sortMenuExpanded = false },
-                                    )
-                                }
-                            }
-                        }
+    fun update(sources: List<Subscription>) {
+        if (batch.isNotEmpty() || sources.isEmpty()) return
+        updateJob?.cancel()
+        batch = sources.mapTo(mutableSetOf()) { it.id }
+        completed.clear()
+        stopping = false
+        updateJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                refreshSubscriptions(
+                    sources = sources,
+                    fetch = { SubscriptionFetcher.fetchWithMetadata(it.url, it.tlsFingerprint) },
+                    save = { original, plan ->
+                        Runtime.data.subscriptions.any { it == original } && Runtime.saveImport(plan)
                     },
-                )
+                ) { source, error ->
+                    completed[source.id] = true
+                    if (error == null) failures.remove(source.id) else failures[source.id] = error
+                    Runtime.appendLog(error ?: "订阅已更新", if (error == null) "info" else "error")
+                }
+            } finally {
+                batch = emptySet()
+                stopping = false
             }
+            val failed = sources.filter { it.id in failures }
+            if (failed.isNotEmpty() && messages != null) {
+                val message = if (failed.size == 1) failures.getValue(failed.single().id) else "部分订阅更新失败，原节点已保留"
+                if (messages.showSnackbar(message, actionLabel = "重试") == SnackbarResult.ActionPerformed) {
+                    update(failed.filter { it in Runtime.data.subscriptions })
+                }
+            }
+        }
+    }
 
-            if (feedback != null) {
-                item {
-                    OutlinedCardBox(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                        contentPadding = 10,
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+        Spacer(Modifier.height(8.dp))
+        PageTopBar(title = "订阅", badge = sorted.size.toString()) {
+            if (sorted.isNotEmpty()) {
+                if (busy) {
+                    IconButton(
+                        onClick = {
+                            stopping = true
+                            updateJob?.cancel()
+                        },
+                        enabled = !stopping,
                     ) {
-                        Text(feedback!!, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                        Icon(AppIcons.Stop, "停止更新", Modifier.size(20.dp))
+                    }
+                } else {
+                    IconButton(onClick = { update(sorted) }) {
+                        Icon(AppIcons.Refresh, "全部更新", Modifier.size(20.dp))
+                    }
+                }
+                Box {
+                    IconButton(onClick = { menu = true }, enabled = !busy) {
+                        Icon(AppIcons.FilterList, "订阅排序", Modifier.size(21.dp))
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        SourceOrder.entries.forEach { choice ->
+                            DropdownMenuItem(
+                                text = { Text(choice.label) },
+                                trailingIcon = {
+                                    if (choice == order) Icon(AppIcons.Check, "已选", Modifier.size(18.dp))
+                                },
+                                onClick = { order = choice; menu = false },
+                            )
+                        }
                     }
                 }
             }
-
-            if (sortedSubs.isEmpty()) {
+            IconButton(enabled = !busy, onClick = onOpenImport) {
+                Icon(AppIcons.Plus, "添加订阅或节点", Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
+            }
+        }
+        val listState = rememberLazyListState()
+        ScrollDivider(listState.canScrollBackward)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(SectionGap),
+        ) {
+            if (sorted.isEmpty()) {
                 item {
                     EmptyStateCard(
                         icon = AppIcons.Subscriptions,
-                        title = "暂无订阅配置",
-                        subtitle = "点击右下角 + 添加 HTTPS 订阅（Base64 / Clash YAML）或直接粘贴节点链接",
-                        actionLabel = "添加订阅或节点",
+                        title = "还没有订阅",
+                        subtitle = "导入 HTTPS 订阅后，可在这里更新节点，查看服务商提供的流量和到期时间。",
+                        actionLabel = "添加订阅",
                         onAction = onOpenImport,
                     )
                 }
             } else {
-                items(sortedSubs, key = { it.id }) { sub ->
-                    val isActive = sub.id == activeSubId
-                    val isUpdating = updatingId == sub.id
-                    ProfileCard(
-                        subscription = sub,
-                        active = isActive,
-                        updating = isUpdating,
-                        busy = updatingAll || updatingId != null,
-                        onOpenNodes = { onSelectSubscription(sub.id) },
-                        onUpdate = {
-                            scope.launch {
-                                updatingId = sub.id
-                                feedback = null
-                                val res = refreshSubscription(sub)
-                                updatingId = null
-                                res.fold(
-                                    onSuccess = { count -> feedback = "「${sub.name}」已更新，共 $count 个节点" },
-                                    onFailure = { err ->
-                                        val msg = err.message ?: "订阅更新失败"
-                                        feedback = msg
-                                        Runtime.appendLog("订阅「${sub.name}」更新失败：$msg", level = "error")
-                                    },
-                                )
-                            }
-                        },
-                        onRename = { renameTarget = sub },
-                        onDelete = { Runtime.removeSubscription(sub.id) },
+                items(sorted, key = { it.id }) { subscription ->
+                    SubscriptionCard(
+                        source = subscription,
+                        now = now,
+                        current = currentId == subscription.id,
+                        busy = busy,
+                        updating = subscription.id in batch && subscription.id !in completed,
+                        stopping = stopping,
+                        updated = subscription.id in completed,
+                        error = failures[subscription.id],
+                        onOpen = { onSelectSubscription(subscription.id) },
+                        onUpdate = { update(listOf(subscription)) },
+                        onRename = { renameTarget = subscription },
+                        onResetTrust = { resetTrust = subscription },
+                        onDelete = { deleteTarget = subscription },
                     )
                 }
             }
         }
+    }
 
-        // Bottom-right + FAB
-        BrandFab(
-            icon = AppIcons.Plus,
-            contentDescription = "添加订阅或节点",
-            onClick = onOpenImport,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp),
-        )
+    resetTrust?.let { target ->
+        ToolConfirmation(
+            "清除此订阅的证书信任？",
+            "仅清除「${target.name}」已记住的证书，保留现有节点。下次更新将使用系统证书验证。",
+            "清除信任", onDismiss = { resetTrust = null },
+        ) {
+            if (Runtime.forgetSubscriptionCertificate(target)) failures.remove(target.id)
+            resetTrust = null
+        }
     }
 
     renameTarget?.let { target ->
-        var text by remember(target.id) { mutableStateOf(target.name) }
-        AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            shape = RoundedCornerShape(CardRadius),
-            title = { Text("重命名配置", fontWeight = FontWeight.SemiBold) },
-            text = {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    label = { Text("配置名称", fontSize = 12.sp) },
-                    singleLine = true,
+        var name by remember(target.id) { mutableStateOf(target.name) }
+        FormDialog(
+            title = "重命名订阅",
+            onDismiss = { renameTarget = null },
+            actions = {
+                TextButton(onClick = { renameTarget = null }) { Text("取消") }
+                Button(
+                    onClick = { if (Runtime.renameSubscription(target.id, name)) renameTarget = null },
+                    enabled = name.isNotBlank(),
                     shape = RoundedCornerShape(CardRadius),
-                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("保存") }
+            },
+        ) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(80) },
+                label = { Text("订阅名称") },
+                singleLine = true,
+                shape = RoundedCornerShape(CardRadius),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+
+    deleteTarget?.let { target ->
+        val count = data.nodes.count { it.subscriptionId == target.id }
+        val inUse = target.id == currentId && Runtime.connected
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            shape = RoundedCornerShape(CardRadius),
+            title = { Text(if (inUse) "订阅正在使用" else "删除订阅？") },
+            text = {
+                Text(
+                    if (inUse) "请先断开连接，再删除此订阅。"
+                    else "将从本机移除「${target.name}」及其中的 $count 个节点，手动导入的节点会保留。",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                 )
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        Runtime.renameSubscription(target.id, text)
-                        renameTarget = null
-                    },
-                    enabled = text.isNotBlank(),
-                    shape = RoundedCornerShape(CardRadius),
-                    colors = ButtonDefaults.buttonColors(containerColor = Purple, contentColor = Color.White),
-                ) { Text("保存") }
+                if (inUse) {
+                    TextButton(onClick = { deleteTarget = null }) { Text("知道了") }
+                } else {
+                    TextButton(
+                        enabled = !Runtime.busy && !busy,
+                        onClick = {
+                            if (Runtime.removeSubscription(target.id)) {
+                                failures.remove(target.id)
+                                deleteTarget = null
+                            }
+                        },
+                    ) { Text("确认删除", color = MaterialTheme.colorScheme.error) }
+                }
             },
-            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("取消") } },
+            dismissButton = {
+                if (!inUse) TextButton(onClick = { deleteTarget = null }) { Text("取消") }
+            },
         )
     }
 }
 
 @Composable
-private fun ProfileCard(
-    subscription: Subscription,
-    active: Boolean,
-    updating: Boolean,
+private fun SubscriptionCard(
+    source: Subscription,
+    now: Long,
+    current: Boolean,
     busy: Boolean,
-    onOpenNodes: () -> Unit,
+    updating: Boolean,
+    stopping: Boolean,
+    updated: Boolean,
+    error: String?,
+    onOpen: () -> Unit,
     onUpdate: () -> Unit,
     onRename: () -> Unit,
+    onResetTrust: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
     val ext = LocalSuperVpnColors.current
-    var menuExpanded by remember { mutableStateOf(false) }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onOpenNodes() },
-        shape = RoundedCornerShape(CardRadius),
-        colors = CardDefaults.cardColors(
-            containerColor = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-        ),
-        border = BorderStroke(
-            width = if (active) 1.5.dp else 1.dp,
-            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    val accent = if (ext.isDark) colors.primary else SubscriptionPurple
+    val state = when {
+        !current -> ""
+        Runtime.connected -> "已连接 · "
+        else -> "已选 · "
+    }
+    val timestamp = if (source.updatedAt <= 0L) "尚未更新"
+        else "${NodePresentation.formatRelativeTime(source.updatedAt, now)}更新"
+    val status = when {
+        updating -> if (stopping) "停止中" else "正在更新"
+        error != null -> "更新失败"
+        updated -> "已更新"
+        else -> timestamp
+    }
+    var menu by remember { mutableStateOf(false) }
+    OutlinedCardBox(
+        modifier = Modifier.clip(RoundedCornerShape(CardRadius))
+            .semantics { stateDescription = state + status }
+            .clickable(enabled = !busy, onClickLabel = "查看节点", onClick = onOpen),
+        borderColor = accent.copy(alpha = if (current) 0.58f else 0.24f),
+        contentPadding = 0,
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+        Column(
+            modifier = Modifier.fillMaxWidth().animateContentSize(tween(180)),
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
+                Box(
+                    Modifier.size(32.dp).background(colors.primaryContainer, RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(AppIcons.Subscriptions, null, Modifier.size(19.dp), tint = accent)
+                }
+                Spacer(Modifier.width(10.dp))
                 Text(
-                    text = subscription.name,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    source.name, modifier = Modifier.weight(1f), color = accent,
+                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                Box {
-                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            AppIcons.MoreVert,
-                            contentDescription = "配置菜单",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
+                // All states use the menu's full touch target. A smaller spinner must not
+                // collapse the header or move the quota and subsequent cards.
+                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    IconButton(onClick = { menu = true }, enabled = !busy) {
+                        when {
+                            updating -> CircularProgressIndicator(
+                                Modifier.size(18.dp), strokeWidth = 2.dp, color = accent,
+                                trackColor = accent.copy(alpha = 0.15f),
+                            )
+                            error != null -> Icon(AppIcons.Info, "更新失败，打开订阅菜单", Modifier.size(20.dp), tint = ext.danger)
+                            updated -> Icon(AppIcons.Check, "订阅菜单", Modifier.size(20.dp), tint = ext.success)
+                            else -> Icon(AppIcons.MoreVert, "订阅菜单", Modifier.size(19.dp), tint = colors.onSurfaceVariant)
+                        }
                     }
-                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                        DropdownMenuItem(
-                            text = { Text("更新订阅") },
-                            enabled = !busy,
-                            onClick = { menuExpanded = false; onUpdate() },
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        Text(
+                            "$state$timestamp", fontSize = 12.sp, color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                         )
+                        if (error != null) {
+                            Text(error, fontSize = 12.sp, color = ext.danger, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                        }
+                        DropdownMenuItem(text = { Text("查看节点") }, onClick = { menu = false; onOpen() })
+                        DropdownMenuItem(text = { Text(if (error == null) "更新" else "重试") }, onClick = { menu = false; onUpdate() })
+                        HorizontalDivider(color = ext.divider)
+                        DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; onRename() })
+                        if (source.tlsFingerprint != null) {
+                            DropdownMenuItem(
+                                text = { Text("清除证书信任") },
+                                enabled = !busy,
+                                onClick = { menu = false; onResetTrust() },
+                            )
+                        }
                         DropdownMenuItem(
-                            text = { Text("查看节点") },
-                            onClick = { menuExpanded = false; onOpenNodes() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("重命名") },
-                            enabled = !busy,
-                            onClick = { menuExpanded = false; onRename() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("删除", color = ext.danger) },
-                            enabled = !busy,
-                            onClick = { menuExpanded = false; onDelete() },
+                            text = { Text("删除订阅", color = ext.danger) },
+                            enabled = !Runtime.busy,
+                            onClick = { menu = false; onDelete() },
                         )
                     }
                 }
             }
-
-            Spacer(Modifier.height(10.dp))
-
-            val usage = subscription.usage
-            if (usage != null) {
-                val fraction = (usage.percent / 100f).coerceIn(0f, 1f)
-                LinearProgressIndicator(
-                    progress = { fraction },
-                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
-                    color = if (usage.percent >= 90f) ext.danger else MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "${NodePresentation.formatBytes(usage.used)} / ${NodePresentation.formatBytes(usage.total)} · ${NodePresentation.formatExpire(usage.expire)}",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                LinearProgressIndicator(
-                    progress = { 0f },
-                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "共 ${subscription.count} 个节点 · 订阅未提供流量配额",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Spacer(Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            HorizontalDivider(color = ext.divider, modifier = Modifier.padding(horizontal = 16.dp))
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = "${NodePresentation.formatRelativeTime(subscription.updatedAt)} · ${subscription.count} 个节点",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                )
-                if (updating) {
-                    BadgePill("更新中…")
-                } else if (active) {
-                    BadgePill("当前使用")
-                }
+                SubscriptionQuota(source.usage, now, accent)
             }
         }
+    }
+}
+
+private fun quotaBytes(value: Long): String {
+    val formatted = NodePresentation.formatBytes(value)
+    return formatted.substringBefore(' ').removeSuffix(".00").removeSuffix(".0") + " " + formatted.substringAfter(' ')
+}
+
+@Composable
+private fun QuotaLine(
+    label: String,
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(10.dp))
+        Text(
+            value, modifier = Modifier.weight(1f), textAlign = TextAlign.End, fontWeight = FontWeight.Medium,
+            fontSize = 13.sp, lineHeight = 19.sp, color = valueColor,
+        )
+    }
+}
+
+@Composable
+private fun SubscriptionQuota(usage: SubscriptionUsage?, now: Long, accent: Color) {
+    val colors = MaterialTheme.colorScheme
+    val ext = LocalSuperVpnColors.current
+    val muted = colors.onSurfaceVariant
+    val used = usage?.used?.let(::quotaBytes)
+    val quota = usage?.total?.takeIf { it > 0L }?.let(::quotaBytes)
+    val balance = usage?.remaining
+    val tint = when {
+        balance == 0L -> ext.danger
+        (usage?.percent ?: 0f) >= 90f -> ext.warning
+        else -> accent
+    }
+    if (usage != null && used != null && quota != null && balance != null) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("已用 $used", Modifier.weight(1f), fontSize = 12.sp, lineHeight = 18.sp, color = muted)
+            Text("共 $quota", Modifier.weight(1f), textAlign = TextAlign.End, fontSize = 12.sp, lineHeight = 18.sp, color = muted)
+        }
+        val fraction by animateFloatAsState(usage.percent / 100f, tween(320), label = "流量用量")
+        val pill = RoundedCornerShape(3.dp)
+        Box(
+            Modifier.fillMaxWidth().height(5.dp).progressSemantics(fraction)
+                .background(accent.copy(alpha = if (ext.isDark) 0.20f else 0.13f), pill),
+        ) {
+            Box(Modifier.fillMaxWidth(fraction).height(5.dp).background(tint, pill))
+        }
+        QuotaLine("剩余流量", quotaBytes(balance), if (usage.percent >= 90f) tint else colors.onSurface)
+    } else {
+        if (used != null) QuotaLine("已用流量", used) else {
+            usage?.upload?.let { QuotaLine("上传", quotaBytes(it)) }
+            usage?.download?.let { QuotaLine("下载", quotaBytes(it)) }
+        }
+        if (quota != null) QuotaLine("总流量", quota)
+        if (usage?.remainingText != null) QuotaLine("剩余流量", usage.remainingText)
+        else if (usage?.hasTraffic != true) QuotaLine("剩余流量", "暂未提供", muted)
+    }
+    usage?.resetText?.let { QuotaLine("流量重置", it) }
+    val expiry = usage?.expire
+    if (expiry != null) {
+        val secondsLeft = expiry - now / 1000L
+        val date = NodePresentation.formatExpire(expiry)
+        when {
+            secondsLeft <= 0L -> QuotaLine("已到期", date, ext.danger)
+            secondsLeft <= 7 * 86400L -> QuotaLine("即将到期", date, ext.warning)
+            else -> QuotaLine("到期", date)
+        }
+    } else if (usage?.expiryText != null) {
+        QuotaLine("到期", usage.expiryText)
+    } else QuotaLine("到期", "暂未提供", muted)
+    if (usage == null) return
+    val cached = buildList {
+        if (usage.cachedTraffic) add("流量")
+        if (usage.cachedExpiry) add("到期时间")
+        if (usage.cachedReset) add("重置时间")
+    }
+    if (cached.isNotEmpty()) {
+        Text("${cached.joinToString("、")}为上次记录，本次未返回", fontSize = 12.sp, color = ext.warning)
     }
 }

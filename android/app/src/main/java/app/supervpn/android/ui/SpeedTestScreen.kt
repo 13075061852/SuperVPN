@@ -1,5 +1,8 @@
 package app.supervpn.android.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,24 +15,26 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,412 +49,394 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.supervpn.android.data.LatencyResult
-import app.supervpn.android.data.LatencyTester
+import app.supervpn.android.data.Node
 import app.supervpn.android.data.NodePresentation
 import app.supervpn.android.data.Runtime
 import app.supervpn.android.data.SpeedTestProgress
+import app.supervpn.android.data.SpeedTestResult
 import app.supervpn.android.data.SpeedTester
+import app.supervpn.android.data.safeMessage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
+private const val MB = 1024L * 1024L
+private val testSizes = listOf(5L * MB to "5 MB", 10L * MB to "10 MB", 25L * MB to "25 MB")
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun SpeedTestScreen(
     onBack: () -> Unit,
-    onSwitchConnectedNode: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    val ext = LocalSuperVpnColors.current
+    val colors = MaterialTheme.colorScheme
     val data = Runtime.data
-    val activeNode = Runtime.activeNode()
-    val useProxy = Runtime.connected && data.settings.outboundMode != "direct"
+    val mode = Runtime.effectiveMode
+    val useProxy = Runtime.connected && mode != "direct"
+    val session = Runtime.session
+    val busy = Runtime.busy || Runtime.modeBusy
+    val nodeName = if (useProxy) Runtime.connectedNodeName else null
+    val path = when {
+        !useProxy -> "本机直连"
+        mode == "global" -> "全局代理"
+        else -> "规则模式"
+    }
 
-    var targetBytes by remember { mutableLongStateOf(10L * 1024L * 1024L) }
-    var running by remember { mutableStateOf(false) }
+    var target by remember { mutableLongStateOf(10L * MB) }
+    var job by remember { mutableStateOf<Job?>(null) }
     var progress by remember { mutableStateOf<SpeedTestProgress?>(null) }
-    var activeJob by remember { mutableStateOf<Job?>(null) }
+    var stopping by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val running = job != null
+    val last = Runtime.lastSpeedTest
+    var batch by remember { mutableStateOf<Job?>(null) }
+    var tested by remember { mutableIntStateOf(0) }
+    var switchTo by remember { mutableStateOf<Node?>(null) }
 
-    DisposableEffect(Unit) {
-        onDispose { activeJob?.cancel() }
-    }
+    // A pending transfer may finish after the tunnel is disconnected. Never label its
+    // measurements as belonging to the new session or write them to the TCP ranking.
+    fun routeChanged() = Runtime.session != session || Runtime.effectiveMode != mode ||
+        Runtime.busy || Runtime.modeBusy || (Runtime.connected && Runtime.effectiveMode != "direct") != useProxy
 
-    val lastResult = Runtime.lastSpeedTest
-    val displayCurrentBps = if (running) (progress?.currentBytesPerSec ?: 0L) else (lastResult?.averageBytesPerSec ?: 0L)
-    val displayAvgBps = if (running) (progress?.averageBytesPerSec ?: 0L) else (lastResult?.averageBytesPerSec ?: 0L)
-    val displayPeakBps = if (running) (progress?.peakBytesPerSec ?: 0L) else (lastResult?.peakBytesPerSec ?: 0L)
-    val displayLatency = if (running) progress?.latencyMs else lastResult?.latencyMs
-    val displayJitter = if (running) progress?.jitterMs else lastResult?.jitterMs
-    val displayDownloaded = if (running) (progress?.downloadedBytes ?: 0L) else (lastResult?.downloadedBytes ?: 0L)
-    val displayPoints = if (running) (progress?.speedPoints ?: emptyList()) else (lastResult?.speedPoints ?: emptyList())
-
-    val rankedNodes = remember(data.nodes, Runtime.latencies.toMap()) {
-        data.nodes
-            .mapNotNull { node ->
-                val lat = Runtime.latencies[node.id]
-                if (lat?.status == "ok" && lat.delayMs != null) node to lat.delayMs else null
-            }
-            .sortedBy { it.second }
-            .take(8)
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(SectionGap),
-    ) {
-        item {
-            PageTopBar(
-                title = "网络测速",
-                badge = if (useProxy) "代理线路" else "直连网络",
-                onBack = onBack,
-            )
+    LaunchedEffect(session, mode, busy, useProxy) {
+        if (job != null && !stopping) {
+            stopping = true
+            message = "连接状态已变，本轮测速已取消"
+            job?.cancel()
         }
+    }
 
-        if (!useProxy) {
+    fun startTest() {
+        if (job != null || Runtime.testingAll || routeChanged()) return
+        stopping = false
+        message = null
+        progress = SpeedTestProgress(phase = "latency", totalTargetBytes = target)
+        val operation = scope.launch(start = CoroutineStart.LAZY) {
+            val currentJob = coroutineContext.job
+            try {
+                val result = SpeedTester.runDownloadTest(useProxy, nodeName, target) { sample ->
+                    scope.launch {
+                        if (job === currentJob && currentJob.isActive) progress = sample
+                    }
+                }
+                if (routeChanged()) {
+                    message = "连接状态已变，本轮数据已丢弃"
+                    return@launch
+                }
+                Runtime.lastSpeedTest = result
+                if (result.error == null) {
+                    Runtime.appendLog("网络测速完成（$path），平均 ${NodePresentation.formatMbps(result.averageBytesPerSec)}，" +
+                        "峰值 ${NodePresentation.formatMbps(result.peakBytesPerSec)}")
+                } else {
+                    Runtime.appendLog("网络测速失败：${result.error}", level = "warn")
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                message = "测速中断，请检查网络后重试"
+                Runtime.appendLog("网络测速中断", level = "warn")
+            } finally {
+                progress = null
+                stopping = false
+                job = null
+            }
+        }
+        job = operation
+        operation.start()
+    }
+
+    val latencies = Runtime.latencies.toMap()
+    val ranked = remember(data.nodes, latencies) {
+        data.nodes.mapNotNull { node ->
+            val result = latencies[node.id]
+            val delay = result?.delayMs
+            if (result?.status == "ok" && delay != null && !result.isRealProxy) node to delay else null
+        }.sortedBy { it.second }.take(8)
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(start = SectionGap, end = SectionGap, top = 6.dp)) {
+            PageTopBar(title = "网络测速", badge = if (busy) "切换中" else path, onBack = onBack)
+        }
+        val listState = rememberLazyListState()
+        ScrollDivider(listState.canScrollBackward)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = SectionGap, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(SectionGap),
+        ) {
             item {
-                OutlinedCardBox(
-                    containerColor = ext.warningContainer,
-                    borderColor = ext.warning.copy(alpha = 0.35f),
-                    contentPadding = 11,
-                ) {
+                OutlinedCardBox {
+                    SpeedReadout(progress, last)
                     Text(
-                        text = if (!Runtime.connected) {
-                            "当前未连接代理，测速将测量本机直连网络。连接代理后会自动经由当前节点测量真实带宽。"
-                        } else {
-                            "当前处于「直连」出站模式，测速将直接访问测试节点。"
+                        text = when {
+                            busy -> "正在切换连接，请稍候"
+                            !useProxy -> "测速将通过本机直连网络下载数据"
+                            else -> "本次 · $path · ${nodeName ?: "当前连接"}"
                         },
-                        fontSize = 11.sp,
-                        color = ext.warning,
-                        lineHeight = 16.sp,
+                        fontSize = 13.sp, color = colors.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
+                    Spacer(Modifier.height(8.dp))
+                    ToolChoices(testSizes, target, enabled = !running) { target = it }
+                    Spacer(Modifier.height(SectionGap))
+                    val buttonTint by animateColorAsState(
+                        if (running) colors.error else colors.primary, tween(200), label = "测速按钮",
+                    )
+                    Button(
+                        onClick = {
+                            if (running) {
+                                stopping = true
+                                message = "已取消本轮测速"
+                                job?.cancel()
+                            } else startTest()
+                        },
+                        enabled = !stopping && (running || (!Runtime.testingAll && !busy)),
+                        shape = RoundedCornerShape(CardRadius),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = buttonTint,
+                            contentColor = if (running) colors.onError else colors.onPrimary,
+                        ),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        Icon(if (running) AppIcons.Stop else AppIcons.Play, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            when {
+                                stopping -> "正在停止…"
+                                running -> "停止测速"
+                                last?.error != null -> "重试测速"
+                                else -> "开始测速"
+                            },
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    if (!running) message?.let {
+                        Text(it, fontSize = 13.sp, color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+                    }
                 }
             }
-        }
+            if (progress != null || last != null) item { SpeedMetrics(progress, last) }
 
-        // Main Speedometer & Live Throughput Curve Card
-        item {
-            OutlinedCardBox(contentPadding = 16) {
+            stickyHeader {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().background(colors.background).padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = when {
-                                running && progress?.phase == "latency" -> "正在测量真连接延迟…"
-                                running -> "正在下载测速数据包…"
-                                lastResult?.error != null -> lastResult.error
-                                lastResult != null -> "测速完成 · ${NodePresentation.formatRelativeTime(lastResult.timestamp)}"
-                                else -> "准备就绪"
-                            },
-                            fontSize = 12.sp,
-                            color = if (lastResult?.error != null && !running) ext.danger else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = NodePresentation.formatMbps(displayCurrentBps),
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "${NodePresentation.formatSpeed(displayCurrentBps)}  ·  ${activeNode?.name ?: "未选节点"}",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(CardRadius)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            AppIcons.Gauge,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                SpeedCurveCanvas(
-                    points = displayPoints,
-                    lineColor = ext.downloadAccent,
-                    guideColor = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.fillMaxWidth().height(90.dp),
-                )
-
-                if (running) {
-                    Spacer(Modifier.height(10.dp))
-                    LinearProgressIndicator(
-                        progress = { (progress?.progress ?: 0.05f).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
-                        color = Purple,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                    )
-                }
-
-                Spacer(Modifier.height(12.dp))
-                // Test size presets
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    listOf(
-                        5L * 1024L * 1024L to "轻量 5 MB",
-                        10L * 1024L * 1024L to "标准 10 MB",
-                        25L * 1024L * 1024L to "深度 25 MB",
-                    ).forEach { (bytes, label) ->
-                        FilterChip(
-                            selected = targetBytes == bytes,
-                            onClick = { if (!running) targetBytes = bytes },
-                            enabled = !running,
-                            label = { Text(label, fontSize = 11.sp) },
-                            shape = RoundedCornerShape(CardRadius),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.primary,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = {
-                        if (running) {
-                            activeJob?.cancel()
-                            activeJob = null
-                            running = false
-                        } else {
-                            running = true
-                            progress = SpeedTestProgress(phase = "latency", progress = 0.05f, totalTargetBytes = targetBytes)
-                            activeJob = scope.launch {
-                                try {
-                                    val result = SpeedTester.runDownloadTest(
-                                        useProxy = useProxy,
-                                        nodeName = activeNode?.name,
-                                        targetBytes = targetBytes,
-                                        onProgress = { p -> progress = p },
-                                    )
-                                    Runtime.lastSpeedTest = result
-                                    if (result.error == null) {
-                                        if (useProxy && Runtime.connectedNodeId != null && result.latencyMs != null) {
-                                            Runtime.latencies[Runtime.connectedNodeId!!] = LatencyResult(
-                                                status = "ok",
-                                                delayMs = result.latencyMs,
-                                                isRealProxy = true,
-                                            )
-                                        }
-                                        Runtime.appendLog(
-                                            "网络测速完成（${if (useProxy) "代理" else "直连"}）：平均 ${NodePresentation.formatMbps(result.averageBytesPerSec)}，峰值 ${NodePresentation.formatMbps(result.peakBytesPerSec)}，延迟 ${result.latencyMs ?: -1} ms"
-                                        )
-                                    } else {
-                                        Runtime.appendLog("网络测速异常：${result.error}", level = "warn")
-                                    }
-                                } finally {
-                                    running = false
-                                    activeJob = null
-                                }
-                            }
-                        }
-                    },
-                    shape = RoundedCornerShape(CardRadius),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (running) Danger else Purple,
-                        contentColor = Color.White,
-                    ),
-                    modifier = Modifier.fillMaxWidth().height(44.dp),
-                ) {
-                    Icon(
-                        if (running) AppIcons.Stop else AppIcons.Play,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (running) "停止测速" else "开始真实测速", fontWeight = FontWeight.Medium)
-                }
-            }
-        }
-
-        // 2x2 Metrics Grid
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(SectionGap)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(SectionGap), modifier = Modifier.fillMaxWidth()) {
-                    MetricBox(
-                        title = "真连接延迟",
-                        value = displayLatency?.let { "$it ms" } ?: "--",
-                        subtitle = if (useProxy) "HTTP 204 代理往返" else "HTTP 204 直连往返",
-                        accent = displayLatency?.let {
-                            when (NodePresentation.latencyTier(it)) {
-                                "good" -> ext.success
-                                "medium" -> ext.warning
-                                else -> ext.danger
-                            }
-                        } ?: MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricBox(
-                        title = "网络抖动",
-                        value = displayJitter?.let { "$it ms" } ?: "--",
-                        subtitle = "连续三次采样波动",
-                        accent = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(SectionGap), modifier = Modifier.fillMaxWidth()) {
-                    MetricBox(
-                        title = "平均 / 峰值",
-                        value = if (displayAvgBps > 0L) NodePresentation.formatMbps(displayAvgBps) else "--",
-                        subtitle = if (displayPeakBps > 0L) "峰值 ${NodePresentation.formatMbps(displayPeakBps)}" else "等待下载采样",
-                        accent = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricBox(
-                        title = "已传输数据",
-                        value = if (displayDownloaded > 0L) NodePresentation.formatBytes(displayDownloaded) else "--",
-                        subtitle = "目标 ${NodePresentation.formatBytes(targetBytes)}",
-                        accent = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-
-        // Node Latency Leaderboard Section
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("节点延迟排行", style = MaterialTheme.typography.titleMedium)
-                OutlinedButton(
-                    onClick = {
-                        if (Runtime.testingAll || data.nodes.isEmpty()) return@OutlinedButton
-                        scope.launch {
-                            Runtime.testingAll = true
-                            try {
-                                LatencyTester.measureBatch(
-                                    nodes = data.nodes,
-                                    onStart = { id -> Runtime.latencies[id] = LatencyResult("testing") },
-                                    onResult = { id, res -> Runtime.latencies[id] = res },
-                                )
-                            } finally {
-                                Runtime.testingAll = false
-                            }
-                        }
-                    },
-                    enabled = !Runtime.testingAll && data.nodes.isNotEmpty(),
-                    shape = RoundedCornerShape(CardRadius),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Icon(AppIcons.Speed, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (Runtime.testingAll) "检测中…" else "批量测延迟", fontSize = 12.sp)
-                }
-            }
-        }
-
-        if (rankedNodes.isEmpty()) {
-            item {
-                OutlinedCardBox(contentPadding = 16) {
-                    Text(
-                        text = if (data.nodes.isEmpty()) "请先在「配置」页面导入节点或订阅" else "点击右上角「批量测延迟」查看最快的可用节点",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        } else {
-            items(rankedNodes, key = { it.first.id }) { (node, delayMs) ->
-                val selected = node.id == data.settings.selectedNodeId
-                val tierColor = when (NodePresentation.latencyTier(delayMs)) {
-                    "good" -> ext.success
-                    "medium" -> ext.warning
-                    else -> ext.danger
-                }
-                OutlinedCardBox(
-                    modifier = Modifier.clickable {
-                        val changed = node.id != data.settings.selectedNodeId
-                        Runtime.selectNode(node.id)
-                        if (Runtime.connected && changed) onSwitchConnectedNode()
-                    },
-                    containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                    borderColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                    contentPadding = 11,
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            BadgePill(NodePresentation.regionCode(node.name))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    node.name,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(node.protocol, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("节点延迟排行", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "$delayMs ms",
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                            color = tierColor,
+                            if (batch != null) "已测 $tested / ${data.nodes.size}" else "仅比较 TCP 延迟 · 前 8 名",
+                            fontSize = 12.sp, color = colors.onSurfaceVariant,
                         )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (batch != null) {
+                                batch?.cancel()
+                            } else if (!Runtime.testingAll) {
+                                tested = 0
+                                val operation = scope.launch(start = CoroutineStart.LAZY) {
+                                    try {
+                                        measureNodeLatencies(data.nodes) { tested = it }
+                                    } finally {
+                                        batch = null
+                                    }
+                                }
+                                batch = operation
+                                operation.start()
+                            }
+                        },
+                        enabled = batch != null || (!running && !Runtime.testingAll && data.nodes.isNotEmpty() && !busy),
+                        shape = RoundedCornerShape(CardRadius),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(if (batch == null) AppIcons.Speed else AppIcons.Stop, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (batch != null) "停止" else "批量测延迟", fontSize = 13.sp)
                     }
                 }
             }
+            if (ranked.isEmpty()) {
+                item {
+                    OutlinedCardBox {
+                        Text(
+                            when {
+                                data.nodes.isEmpty() -> "从「节点」或「订阅」导入线路后，可比较连接延迟。"
+                                Runtime.testingAll -> "正在检测节点…"
+                                data.nodes.all { latencies[it.id]?.status == "failed" } -> "没有可用的测速结果，请检查网络后重试。"
+                                else -> "点按「批量测延迟」检测所有节点。"
+                            },
+                            fontSize = 13.sp, color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                itemsIndexed(ranked, key = { _, row -> row.first.id }) { index, (node, delay) ->
+                    RankedNode(
+                        index + 1, node, delay,
+                        enabled = !busy && !running && !Runtime.testingAll,
+                    ) {
+                        if (Runtime.connected && node.id != Runtime.connectedNodeId) switchTo = node
+                        else if (node.id != data.settings.selectedNodeId) Runtime.selectNode(node.id)
+                    }
+                }
+            }
+        }
+    }
+
+    switchTo?.let { node ->
+        ToolConfirmation(
+            "切换节点？", "将使用「${node.name}」重新连接，当前连接会短暂中断。", "切换",
+            onDismiss = { switchTo = null },
+        ) {
+            if (!busy && Runtime.connected) Runtime.selectNode(node.id)
+            switchTo = null
         }
     }
 }
 
 @Composable
-private fun MetricBox(
-    title: String,
-    value: String,
-    subtitle: String,
-    accent: Color,
-    modifier: Modifier = Modifier,
-) {
-    OutlinedCardBox(modifier = modifier, contentPadding = 12) {
-        Text(title, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(4.dp))
+private fun SpeedReadout(progress: SpeedTestProgress?, last: SpeedTestResult?) {
+    val colors = MaterialTheme.colorScheme
+    val ext = LocalSuperVpnColors.current
+    val bps = progress?.currentBytesPerSec ?: last?.averageBytesPerSec
+    val points = progress?.speedPoints ?: last?.speedPoints.orEmpty()
+    val failed = progress == null && last?.error != null
+    val source = if (last?.viaProxy == true) last.nodeName ?: "经内核" else "本机直连"
+    val status = when {
+        progress?.phase == "latency" -> "正在测量往返延迟…"
+        progress != null -> "实时下载速度"
+        last == null -> "下载速度"
+        failed -> "上次测速失败 · $source"
+        else -> "上次平均 · ${NodePresentation.formatRelativeTime(last.timestamp)} · $source"
+    }
+    Text(
+        status, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        color = if (failed) ext.danger else colors.onSurfaceVariant,
+    )
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
-            value,
-            fontSize = 16.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.SemiBold,
-            color = accent,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            if (bps == null || bps == 0L) "— Mbps" else NodePresentation.formatMbps(bps),
+            modifier = Modifier.weight(1f),
+            fontSize = 26.sp, fontWeight = FontWeight.Bold, color = colors.primary,
         )
-        Spacer(Modifier.height(2.dp))
-        Text(subtitle, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(
+            Modifier.size(36.dp).background(colors.primaryContainer, RoundedCornerShape(CardRadius)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(AppIcons.Gauge, null, modifier = Modifier.size(22.dp), tint = colors.primary)
+        }
+    }
+    if (points.isNotEmpty()) {
+        SpeedCurveCanvas(
+            points = points, lineColor = ext.downloadAccent, guideColor = colors.outline,
+            modifier = Modifier.fillMaxWidth().height(68.dp),
+        )
+    }
+    if (progress != null) {
+        val fraction by animateFloatAsState(progress.progress.coerceIn(0f, 1f), tween(180), label = "测速进度")
+        LinearProgressIndicator(
+            progress = { fraction },
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).height(5.dp).clip(RoundedCornerShape(3.dp)),
+        )
+    } else if (last?.error != null) {
+        Text(
+            safeMessage(last.error).take(160), fontSize = 13.sp, color = ext.danger,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+    }
+    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = ext.divider)
+}
+
+@Composable
+private fun SpeedMetrics(progress: SpeedTestProgress?, last: SpeedTestResult?) {
+    val latency = if (progress != null) progress.latencyMs else last?.latencyMs
+    val jitter = if (progress != null) progress.jitterMs else last?.jitterMs
+    val average = progress?.averageBytesPerSec ?: last?.averageBytesPerSec ?: 0L
+    val peak = progress?.peakBytesPerSec ?: last?.peakBytesPerSec ?: 0L
+    val bytes = progress?.downloadedBytes ?: last?.downloadedBytes ?: 0L
+    OutlinedCardBox {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            MetricBox("HTTP 往返延迟", latency?.let { "$it ms" } ?: "—", Modifier.weight(1f))
+            MetricBox("抖动", jitter?.let { "$it ms" } ?: "—", Modifier.weight(1f))
+        }
+        HorizontalDivider(Modifier.padding(vertical = 10.dp), color = LocalSuperVpnColors.current.divider)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            MetricBox("平均下载", if (average > 0L) NodePresentation.formatMbps(average) else "—", Modifier.weight(1f))
+            MetricBox("峰值速度", if (peak > 0L) NodePresentation.formatMbps(peak) else "—", Modifier.weight(1f))
+        }
+        if (bytes > 0L) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "已下载 ${NodePresentation.formatBytes(bytes)}", fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetricBox(title: String, value: String, modifier: Modifier) {
+    Column(modifier) {
+        Text(title, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun RankedNode(rank: Int, node: Node, delay: Int, enabled: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val ext = LocalSuperVpnColors.current
+    val active = Runtime.connected && Runtime.connectedNodeId == node.id
+    val selected = Runtime.data.settings.selectedNodeId == node.id
+    val tint by animateColorAsState(
+        if (selected) colors.primaryContainer else colors.surface, tween(180), label = "选中节点",
+    )
+    val tierColor = when (NodePresentation.latencyTier(delay)) {
+        "good" -> ext.success
+        "medium" -> ext.warning
+        else -> ext.danger
+    }
+    OutlinedCardBox(
+        modifier = Modifier.clip(RoundedCornerShape(CardRadius))
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = "选择节点", onClick = onClick),
+        containerColor = tint,
+        borderColor = if (selected) colors.primary else colors.outline,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(rank.toString(), color = colors.primary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    node.name, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                val suffix = when {
+                    active -> " · 已连接"
+                    selected -> " · 已选"
+                    else -> ""
+                }
+                Text("${node.protocol}$suffix", fontSize = 12.sp, color = colors.onSurfaceVariant)
+            }
+            Text("$delay ms", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tierColor)
+        }
     }
 }
 
@@ -474,9 +461,14 @@ private fun SpeedCurveCanvas(
             )
         }
 
-        val data = if (points.size >= 2) points else listOf(0L, 0L)
+        val data = points
+        if (data.isEmpty()) return@Canvas
         val maxVal = data.maxOrNull()?.coerceAtLeast(100_000L)?.toFloat() ?: 100_000f
-        val stepX = w / (data.size - 1).coerceAtLeast(1)
+        if (data.size == 1) {
+            drawCircle(lineColor, 3.dp.toPx(), Offset(w * 0.5f, h * 0.94f - (data.first() / maxVal) * h * 0.78f))
+            return@Canvas
+        }
+        val stepX = w / (data.size - 1)
 
         val strokePath = Path()
         val fillPath = Path()
@@ -502,7 +494,7 @@ private fun SpeedCurveCanvas(
         drawPath(
             path = strokePath,
             color = lineColor,
-            style = Stroke(width = 3.5f, cap = StrokeCap.Round),
+            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
         )
     }
 }

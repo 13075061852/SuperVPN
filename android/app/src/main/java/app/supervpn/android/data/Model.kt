@@ -13,34 +13,61 @@ data class Node(
     val subscriptionId: String? = null,
     val insecureRequested: Boolean = false,
     val rawLink: String? = null,
+    val favorite: Boolean = false,
+    val originalName: String? = null,
 )
 
 data class SubscriptionUsage(
-    val upload: Long,
-    val download: Long,
-    val total: Long,
+    val upload: Long? = null,
+    val download: Long? = null,
+    val total: Long? = null,
     val expire: Long? = null,
+    val remainingText: String? = null,
+    val expiryText: String? = null,
+    val resetText: String? = null,
+    val cachedTraffic: Boolean = false,
+    val cachedExpiry: Boolean = false,
+    val cachedReset: Boolean = false,
 ) {
-    val used: Long get() = (upload + download).coerceAtLeast(0L)
-    val remaining: Long get() = (total - used).coerceAtLeast(0L)
-    val percent: Float get() = if (total <= 0L) 0f else (used.toDouble() / total.toDouble() * 100.0).toFloat().coerceIn(0f, 100f)
+    val used: Long? get() = if (upload != null && download != null && Long.MAX_VALUE - upload >= download) upload + download else null
+    val hasQuota: Boolean get() = used != null && total != null && total > 0
+    val hasTraffic: Boolean get() = upload != null || download != null || (total ?: 0) > 0 || remainingText != null
+    val hasExpiry: Boolean get() = expire != null || expiryText != null
+    val remaining: Long? get() {
+        val limit = total?.takeIf { it > 0L } ?: return null
+        return used?.let { (limit - it).coerceAtLeast(0L) }
+    }
+    val percent: Float get() {
+        val limit = total?.takeIf { it > 0L } ?: return 0f
+        val consumed = used ?: return 0f
+        return (consumed.toDouble() / limit * 100.0).toFloat().coerceIn(0f, 100f)
+    }
 
     fun toJson(): JSONObject = JSONObject().apply {
-        put("upload", upload)
-        put("download", download)
-        put("total", total)
+        upload?.let { put("upload", it) }
+        download?.let { put("download", it) }
+        total?.let { put("total", it) }
         expire?.let { put("expire", it) }
+        remainingText?.let { put("remainingText", it) }
+        expiryText?.let { put("expiryText", it) }
+        resetText?.let { put("resetText", it) }
+        if (cachedTraffic) put("cachedTraffic", true)
+        if (cachedExpiry) put("cachedExpiry", true)
+        if (cachedReset) put("cachedReset", true)
     }
 
     companion object {
         fun fromJson(obj: JSONObject?): SubscriptionUsage? {
             if (obj == null) return null
-            val upload = obj.optLong("upload", -1L)
-            val download = obj.optLong("download", -1L)
-            val total = obj.optLong("total", -1L)
-            if (upload < 0L || download < 0L || total < 0L) return null
-            val expire = if (obj.has("expire") && !obj.isNull("expire")) obj.optLong("expire", 0L).takeIf { it > 0L } else null
-            return SubscriptionUsage(upload, download, total, expire)
+            fun number(key: String) = obj.optLong(key, -1L).takeIf { it >= 0L }
+            fun text(key: String) = obj.optString(key).takeIf { it.isNotBlank() && it.length <= 64 }
+            return SubscriptionUsage(
+                upload = number("upload"), download = number("download"), total = number("total"),
+                expire = normalizeExpiry(number("expire")),
+                remainingText = text("remainingText"), expiryText = text("expiryText"), resetText = text("resetText"),
+                cachedTraffic = obj.optBoolean("cachedTraffic"), cachedExpiry = obj.optBoolean("cachedExpiry"),
+                cachedReset = obj.optBoolean("cachedReset"),
+            ).takeIf { it.hasTraffic || it.hasExpiry || it.resetText != null }
         }
     }
 }
@@ -52,6 +79,7 @@ data class Subscription(
     val count: Int,
     val updatedAt: Long,
     val usage: SubscriptionUsage? = null,
+    val tlsFingerprint: String? = null,
 )
 
 data class WebsiteRule(
@@ -66,8 +94,9 @@ data class Settings(
     val outboundMode: String = "rule",
     val defaultAction: String = "proxy",
     val bypassLan: Boolean = true,
-    val allowInsecureNodes: Boolean = true,
+    val allowInsecureNodes: Boolean = false,
     val ipv6Enabled: Boolean = true,
+    val nodeDns: Boolean = true,
     val perAppMode: String = "all", // "all" | "bypass" | "only"
     val perAppPackages: List<String> = emptyList(),
     val domesticRulesVersion: Int = 0,
@@ -96,6 +125,8 @@ data class AppData(
                     put("outbound", node.outbound)
                     node.subscriptionId?.let { put("subscriptionId", it) }
                     put("insecureRequested", node.insecureRequested)
+                    put("favorite", node.favorite)
+                    node.originalName?.let { put("originalName", it) }
                     node.rawLink?.let { put("rawLink", it) }
                 })
             }
@@ -109,6 +140,7 @@ data class AppData(
                     put("count", sub.count)
                     put("updatedAt", sub.updatedAt)
                     sub.usage?.let { put("usage", it.toJson()) }
+                    sub.tlsFingerprint?.let { put("tlsFingerprint", it) }
                 })
             }
         })
@@ -129,6 +161,7 @@ data class AppData(
             put("bypassLan", settings.bypassLan)
             put("honorImportedInsecure", settings.allowInsecureNodes)
             put("dualStackTun", settings.ipv6Enabled)
+            put("nodeDns", settings.nodeDns)
             put("perAppMode", settings.perAppMode)
             put("perAppPackages", JSONArray().apply {
                 settings.perAppPackages.forEach { put(it) }
@@ -157,6 +190,8 @@ data class AppData(
                         outbound = item.getJSONObject("outbound"),
                         subscriptionId = item.optString("subscriptionId").takeIf { it.isNotEmpty() },
                         insecureRequested = item.optBoolean("insecureRequested", false),
+                        favorite = item.optBoolean("favorite", false),
+                        originalName = item.optString("originalName").takeIf { it.isNotBlank() },
                         rawLink = item.optString("rawLink").takeIf { it.isNotEmpty() },
                     )
                 }
@@ -172,6 +207,7 @@ data class AppData(
                         count = item.optInt("count", 0),
                         updatedAt = item.optLong("updatedAt", 0L),
                         usage = SubscriptionUsage.fromJson(item.optJSONObject("usage")),
+                        tlsFingerprint = item.optString("tlsFingerprint").takeIf { it.isNotBlank() },
                     )
                 }
             }
@@ -222,6 +258,7 @@ data class AppData(
                     true
                 },
                 perAppMode = perAppMode,
+                nodeDns = settingsJson.optBoolean("nodeDns", true),
                 perAppPackages = perAppPackages.distinct(),
                 domesticRulesVersion = settingsJson.optInt("domesticRulesVersion", 0),
                 themeMode = settingsJson.optString("themeMode", "system").takeIf {
@@ -230,7 +267,7 @@ data class AppData(
                 sortNodesByLatency = settingsJson.optBoolean("sortNodesByLatency", true),
                 hideUnavailableNodes = settingsJson.optBoolean("hideUnavailableNodes", true),
             )
-            return AppData(nodes, subscriptions, websiteRules, settings)
+            return AppData(nodes, subscriptions, websiteRules, settings).restoreSubscriptionMetadata()
         }
     }
 }

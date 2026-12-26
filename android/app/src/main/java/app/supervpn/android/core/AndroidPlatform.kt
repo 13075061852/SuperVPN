@@ -2,12 +2,15 @@ package app.supervpn.android.core
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.Process
-import android.system.OsConstants
 import app.supervpn.android.data.Runtime
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
@@ -20,9 +23,11 @@ import io.nekohasekai.libbox.StringBox
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
-import java.net.Inet6Address
 import java.net.InetSocketAddress
-import java.net.InterfaceAddress
+import java.security.KeyStore
+import java.util.Base64
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 
 /**
  * Bridges libbox to Android system APIs.
@@ -31,7 +36,7 @@ import java.net.InterfaceAddress
  */
 abstract class AndroidPlatform(private val context: Context) : PlatformInterface {
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var activeMonitor: UnderlayMonitor? = null
 
     /** Implemented by the VPN service: establishes the tunnel and returns its fd. */
     abstract fun openTunnel(options: TunOptions): Int
@@ -83,119 +88,130 @@ abstract class AndroidPlatform(private val context: Context) : PlatformInterface
         context.packageManager.getApplicationInfo(packageName, 0).uid
     }.getOrDefault(-1)
 
-    private fun reportNetwork(network: Network?, capabilities: NetworkCapabilities?, listener: InterfaceUpdateListener) {
-        if (network == null || capabilities == null) return
-        runCatching {
-            val link = connectivity.getLinkProperties(network) ?: return
-            val name = link.interfaceName ?: return
-            val index = runCatching { java.net.NetworkInterface.getByName(name)?.index ?: -1 }.getOrDefault(-1)
-            if (index == -1) return
-            val metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            val constrained = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED)
-            } else {
-                false
-            }
-            listener.updateDefaultInterface(name, index, metered, constrained)
-        }
-    }
-
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
         stopMonitor()
-        // Immediately report the current active default network before waiting for changes
-        runCatching {
-            val active = connectivity.activeNetwork
-            val caps = active?.let { connectivity.getNetworkCapabilities(it) }
-            reportNetwork(active, caps, listener)
-        }
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                reportNetwork(network, runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull(), listener)
-            }
-
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                reportNetwork(network, capabilities, listener)
-            }
-
-            override fun onLost(network: Network) {
-                runCatching {
-                    val active = connectivity.activeNetwork
-                    if (active == null) {
-                        listener.updateDefaultInterface("", -1, false, false)
-                    } else {
-                        reportNetwork(active, connectivity.getNetworkCapabilities(active), listener)
-                    }
-                }
-            }
-        }
-        networkCallback = callback
-        try {
-            connectivity.registerDefaultNetworkCallback(callback)
-        } catch (_: Throwable) {
-            networkCallback = null
-        }
+        val monitor = UnderlayMonitor(listener)
+        activeMonitor = monitor
+        monitor.start()
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) = stopMonitor()
 
     private fun stopMonitor() {
-        val callback = networkCallback ?: return
-        networkCallback = null
-        runCatching { connectivity.unregisterNetworkCallback(callback) }
+        val monitor = activeMonitor ?: return
+        activeMonitor = null
+        monitor.stop()
+    }
+
+    private inner class UnderlayMonitor(private val listener: InterfaceUpdateListener) {
+        private val thread = HandlerThread("supervpn-underlay").apply { start() }
+        private val handler = Handler(thread.looper)
+        private val unavailable = mutableSetOf<Long>()
+        private var lastNetworkHadIpv6 = false
+        @Volatile var snapshot: List<Underlay>? = null
+            private set
+
+        private val refresh = Runnable {
+            if (activeMonitor === this) publish(connectivity.physicalNetworks(unavailable))
+        }
+
+        // Avoid synchronous ConnectivityManager queries inside Android's network callbacks.
+        // Read a fresh snapshot after the burst of link, capability and default-route events.
+        private fun schedule() {
+            handler.removeCallbacks(refresh)
+            handler.post(refresh)
+        }
+
+        private val physical = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                unavailable.remove(network.networkHandle)
+                schedule()
+            }
+            override fun onLost(network: Network) {
+                unavailable.add(network.networkHandle)
+                schedule()
+            }
+            override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
+                if (blocked) unavailable.add(network.networkHandle) else unavailable.remove(network.networkHandle)
+                schedule()
+            }
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = schedule()
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = schedule()
+        }
+
+        // Losing default status does not mean a physical network has disappeared.
+        private val defaults = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = schedule()
+            override fun onLost(network: Network) = schedule()
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = schedule()
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = schedule()
+        }
+
+        fun start() {
+            publish(connectivity.physicalNetworks())
+            runCatching {
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build()
+                connectivity.registerNetworkCallback(request, physical, handler)
+            }
+            runCatching { connectivity.registerDefaultNetworkCallback(defaults, handler) }
+            handler.post(refresh)
+        }
+
+        private fun publish(networks: List<Underlay>) {
+            if (activeMonitor !== this || networks == snapshot) return
+            // updateDefaultInterface calls back into getInterfaces via a different Go thread.
+            // Publish first and never hold a JVM lock across the native call.
+            snapshot = networks
+            val selected = networks.firstOrNull()
+            if (selected == null) {
+                Runtime.appendLog("暂时没有可用的上网网卡，正在等待 Wi-Fi 或移动网络恢复", "warn")
+            } else {
+                if (lastNetworkHadIpv6 && !selected.usableIpv6 && Runtime.effectiveSettings.ipv6Enabled) {
+                    Runtime.appendLog("当前网络缺少 IPv6 路由，若访问异常，请重新连接以使用 IPv4", "warn")
+                }
+                lastNetworkHadIpv6 = selected.usableIpv6
+            }
+            runCatching {
+                if (selected == null) listener.updateDefaultInterface("", -1, false, false)
+                else listener.updateDefaultInterface(selected.name, selected.index, selected.metered, selected.constrained)
+            }.onFailure {
+                snapshot = null
+                Runtime.appendLog("系统网络接口更新失败", "warn")
+            }
+        }
+
+        fun stop() {
+            runCatching { connectivity.unregisterNetworkCallback(physical) }
+            runCatching { connectivity.unregisterNetworkCallback(defaults) }
+            handler.removeCallbacksAndMessages(null)
+            thread.quitSafely()
+        }
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator {
-        val result = mutableListOf<NetworkInterface>()
-        val local = runCatching { java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty() }
-            .getOrDefault(emptyList())
-        @Suppress("DEPRECATION")
-        val networks = runCatching { connectivity.allNetworks }.getOrDefault(emptyArray())
-        for (network in networks) {
-            runCatching {
-                val link = connectivity.getLinkProperties(network) ?: return@runCatching
-                val capabilities = connectivity.getNetworkCapabilities(network) ?: return@runCatching
-                val name = link.interfaceName ?: return@runCatching
-                val localInterface = local.firstOrNull { it.name == name } ?: return@runCatching
-                val item = NetworkInterface()
-                item.setName(name)
-                item.setIndex(localInterface.index)
-                item.setMTU(runCatching { localInterface.mtu }.getOrDefault(1500))
-                item.setAddresses(StringArray(localInterface.interfaceAddresses.mapNotNull { it.toCleanPrefix() }))
-                item.setDNSServer(StringArray(link.dnsServers.mapNotNull { it.hostAddress }))
-                item.setType(
-                    when {
-                        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
-                        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
-                        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
-                        else -> Libbox.InterfaceTypeOther
-                    }
+        val networks = activeMonitor?.snapshot ?: connectivity.physicalNetworks()
+        return InterfaceArray(networks.map { network ->
+            NetworkInterface().apply {
+                setName(network.name)
+                setIndex(network.index)
+                setMTU(network.mtu)
+                setAddresses(StringArray(network.prefixes))
+                setDNSServer(StringArray(network.dnsServers))
+                setType(
+                    when (network.transport) {
+                        Underlay.Transport.Wifi -> Libbox.InterfaceTypeWIFI
+                        Underlay.Transport.Cellular -> Libbox.InterfaceTypeCellular
+                        Underlay.Transport.Ethernet -> Libbox.InterfaceTypeEthernet
+                        Underlay.Transport.Other -> Libbox.InterfaceTypeOther
+                    },
                 )
-                var flags = 0
-                if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                    flags = flags or OsConstants.IFF_UP or OsConstants.IFF_RUNNING
-                }
-                if (localInterface.isLoopback) flags = flags or OsConstants.IFF_LOOPBACK
-                if (localInterface.isPointToPoint) flags = flags or OsConstants.IFF_POINTOPOINT
-                if (runCatching { localInterface.supportsMulticast() }.getOrDefault(false)) {
-                    flags = flags or OsConstants.IFF_MULTICAST
-                }
-                item.setFlags(flags)
-                item.setMetered(!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
-                result += item
+                setFlags(network.flags)
+                setMetered(network.metered)
             }
-        }
-        return InterfaceArray(result)
-    }
-
-    private fun InterfaceAddress.toCleanPrefix(): String? {
-        val addr = address ?: return null
-        val host = if (addr is Inet6Address) {
-            // Strip Android %interface zone suffix so Go netip.ParsePrefix succeeds
-            runCatching { Inet6Address.getByAddress(addr.address).hostAddress }.getOrNull()
-        } else {
-            addr.hostAddress
-        } ?: return null
-        return "$host/$networkPrefixLength"
+        })
     }
 
     override fun underNetworkExtension(): Boolean = false
@@ -216,7 +232,19 @@ abstract class AndroidPlatform(private val context: Context) : PlatformInterface
         WIFIState(ssid, info.bssid ?: "")
     }.getOrNull()
 
-    override fun systemCertificates(): StringIterator = StringArray(emptyList())
+    override fun systemCertificates(): StringIterator {
+        // Use Android's trusted roots for the core's TLS and DNS-over-HTTPS clients.
+        // An empty iterator retains libbox's own system-store fallback.
+        val certificates = runCatching {
+            val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            factory.init(null as KeyStore?)
+            val encoder = Base64.getMimeEncoder(64, byteArrayOf(10))
+            factory.trustManagers.filterIsInstance<X509TrustManager>()
+                .flatMap { it.acceptedIssuers.toList() }.distinct()
+                .map { "-----BEGIN CERTIFICATE-----\n${encoder.encodeToString(it.encoded)}\n-----END CERTIFICATE-----\n" }
+        }.getOrDefault(emptyList())
+        return StringArray(certificates)
+    }
 
     override fun sendNotification(notification: Notification?): Unit = Unit
 

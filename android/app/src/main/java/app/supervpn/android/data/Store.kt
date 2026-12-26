@@ -22,24 +22,21 @@ class Store(context: Context) {
     private val fallback = File(context.filesDir, "state.json")
 
     fun load(): AppData {
-        if (!file.exists()) {
+        if (!file.exists() && !File(file.path + ".bak").exists()) {
             // Never migrate plain text state forward; only report it.
             if (fallback.exists()) Log.w(TAG, "legacy plain state ignored")
             return AppData()
         }
-        return try {
-            AppData.fromJson(decrypt(file.readBytes()))
-        } catch (e: Exception) {
-            Log.e(TAG, "failed to load state", e)
-            AppData()
-        }
+        return AppData.fromJson(decrypt(AtomicFile(file).readFully()))
     }
 
-    fun save(data: AppData) {
+    fun prepare(data: AppData): ByteArray = encrypt(data.toJson())
+
+    fun save(encrypted: ByteArray) {
         val atomic = AtomicFile(file)
         val stream = atomic.startWrite()
         try {
-            stream.write(encrypt(data.toJson()))
+            stream.write(encrypted)
             atomic.finishWrite(stream)
         } catch (e: Exception) {
             atomic.failWrite(stream)

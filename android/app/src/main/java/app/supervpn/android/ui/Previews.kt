@@ -18,14 +18,14 @@ private fun FullAppPreview() {
                 initialCrashReport = null,
                 onConnect = {},
                 onDisconnect = {},
-                onReconnect = {},
             )
         }
     }
 }
 
-@Preview(name = "仪表盘 - 深色", showBackground = true, widthDp = 390, heightDp = 844, uiMode = Configuration.UI_MODE_NIGHT_YES)
-@Preview(name = "仪表盘 - 浅色", showBackground = true, widthDp = 390, heightDp = 844)
+@Preview(name = "连接首页 - 深色", showBackground = true, widthDp = 390, heightDp = 844, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Preview(name = "连接首页 - 浅色", showBackground = true, widthDp = 360, heightDp = 800)
+@Preview(name = "连接首页 - 大字", showBackground = true, widthDp = 320, heightDp = 600, fontScale = 1.3f)
 @Composable
 private fun DashboardPreview() {
     SuperVpnTheme {
@@ -33,7 +33,6 @@ private fun DashboardPreview() {
             DashboardScreen(
                 onConnect = {},
                 onDisconnect = {},
-                onReconnect = {},
                 onOpenNodes = {},
                 onOpenImport = {},
             )
@@ -41,17 +40,17 @@ private fun DashboardPreview() {
     }
 }
 
-@Preview(name = "代理网格 - 深色", showBackground = true, widthDp = 390, heightDp = 844, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Preview(name = "节点列表 - 深色", showBackground = true, widthDp = 390, heightDp = 844, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 private fun NodesPreview() {
     SuperVpnTheme(themeMode = "dark") {
         Surface(modifier = Modifier.fillMaxSize()) {
-            NodesScreen(onOpenImport = {}, onSwitchConnectedNode = {})
+            NodesScreen(onOpenImport = {})
         }
     }
 }
 
-@Preview(name = "配置管理 - 深色", showBackground = true, widthDp = 390, heightDp = 844, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Preview(name = "订阅管理 - 深色", showBackground = true, widthDp = 390, heightDp = 844, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 private fun SubscriptionsPreview() {
     SuperVpnTheme(themeMode = "dark") {
@@ -66,7 +65,7 @@ private fun SubscriptionsPreview() {
 private fun ToolsPreview() {
     SuperVpnTheme(themeMode = "dark") {
         Surface(modifier = Modifier.fillMaxSize()) {
-            ToolsScreen(destination = ToolDestination.Menu, onNavigate = {}, onSwitchConnectedNode = {})
+            ToolsScreen(destination = ToolDestination.Menu, onNavigate = {})
         }
     }
 }

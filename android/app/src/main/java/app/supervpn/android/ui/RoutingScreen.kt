@@ -3,30 +3,36 @@ package app.supervpn.android.ui
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -34,12 +40,18 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,423 +61,477 @@ import app.supervpn.android.data.WebsiteRule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private data class InstalledAppItem(
-    val packageName: String,
-    val label: String,
-    val isSystem: Boolean,
-)
+private val ruleActions = listOf("direct" to "直连", "proxy" to "代理", "reject" to "拦截")
+private val ruleFilters = listOf("all" to "全部") + ruleActions + ("disabled" to "停用")
+private val appModes = listOf("all" to "全部应用", "bypass" to "绕过选中", "only" to "仅限选中")
 
 @Composable
 fun RoutingScreen(
     initialTab: String = "websites",
     onBack: (() -> Unit)? = null,
 ) {
-    var activeSubTab by remember(initialTab) { mutableStateOf(initialTab) } // "websites" | "apps"
-    val data = Runtime.data
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)) {
-            PageTopBar(
-                title = if (activeSubTab == "websites") "网站分流规则" else "访问控制",
-                badge = if (activeSubTab == "websites") "${data.websiteRules.count { it.enabled }} 条生效" else when (data.settings.perAppMode) {
-                    "bypass" -> "绕过 ${data.settings.perAppPackages.size}"
-                    "only" -> "仅代理 ${data.settings.perAppPackages.size}"
-                    else -> "全部代理"
-                },
-                onBack = onBack,
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                FilterChip(
-                    selected = activeSubTab == "websites",
-                    onClick = { activeSubTab = "websites" },
-                    label = { Text("网站分流", fontSize = 12.sp) },
-                    leadingIcon = { Icon(AppIcons.Globe, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    shape = RoundedCornerShape(CardRadius),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.primary,
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-                FilterChip(
-                    selected = activeSubTab == "apps",
-                    onClick = { activeSubTab = "apps" },
-                    label = { Text("应用分流", fontSize = 12.sp) },
-                    leadingIcon = { Icon(AppIcons.Apps, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                    shape = RoundedCornerShape(CardRadius),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.primary,
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-
-        if (activeSubTab == "websites") {
-            WebsiteRulesTab()
+    var tab by rememberSaveable(initialTab) { mutableStateOf(initialTab) }
+    AnimatedContent(
+        targetState = tab,
+        transitionSpec = { fadeIn(tween(175)).togetherWith(fadeOut(tween(100))) },
+        label = "分流类别",
+    ) { current ->
+        if (current == "websites") {
+            WebsiteRulesTab(onBack) { tab = "apps" }
         } else {
-            PerAppRoutingTab()
+            PerAppRoutingTab(onBack) { tab = "websites" }
         }
     }
 }
 
 @Composable
-private fun WebsiteRulesTab() {
+private fun WebsiteRulesTab(onBack: (() -> Unit)?, openApps: () -> Unit) {
     val data = Runtime.data
-    var search by remember { mutableStateOf("") }
-    var actionFilter by remember { mutableStateOf("all") } // "all" | "direct" | "proxy" | "reject"
-    var showAddDialog by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf("all") }
+    var showMenu by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
+    var restoring by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<WebsiteRule?>(null) }
+    var deleting by remember { mutableStateOf<WebsiteRule?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val result = remember(data.websiteRules, query, filter) { searchRules(data.websiteRules, query, filter) }
+    val enabledCount = remember(data.websiteRules) { data.websiteRules.count { it.enabled } }
 
-    val filtered = remember(data.websiteRules, search, actionFilter) {
-        data.websiteRules.filter { rule ->
-            val matchFilter = actionFilter == "all" || rule.action == actionFilter
-            val matchSearch = search.isBlank() || rule.domain.contains(search, ignoreCase = true)
-            matchFilter && matchSearch
+    PinnedToolList(
+        state = listState,
+        title = {
+            PageTopBar(title = "网站分流", onBack = onBack, actions = {
+                IconButton(onClick = { adding = true }) {
+                    Icon(AppIcons.Plus, "添加网站规则", tint = MaterialTheme.colorScheme.primary)
+                }
+                Box {
+                    IconButton(onClick = { showMenu = true }) {
+                        Icon(AppIcons.MoreVert, "更多分流操作")
+                    }
+                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                        DropdownMenuItem(text = { Text("恢复国内直连预设") }, onClick = {
+                            showMenu = false
+                            restoring = true
+                        })
+                        DropdownMenuItem(text = { Text("应用分流") }, onClick = {
+                            showMenu = false
+                            openApps()
+                        })
+                    }
+                }
+            })
+        },
+        controls = {
+            ToolSearch(query, "搜索域名或输入网址预览规则") {
+                query = it
+                message = null
+                listState.requestScrollToItem(0)
+            }
+        },
+        filters = {
+            ToolChoices(ruleFilters, filter) {
+                filter = it
+                message = null
+                listState.requestScrollToItem(0)
+            }
+        },
+        status = {
+            Text(
+                "显示 ${result.rows.size} 条 · 共启用 $enabledCount 条 · 点按规则可编辑",
+                modifier = Modifier.padding(bottom = 4.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp,
+            )
+            if (result.domain != null) {
+                val action = result.match?.action ?: data.settings.defaultAction
+                val label = ruleActions.first { it.first == action }.second
+                val source = result.match?.domain?.let { if (it.length > 30) "…" + it.takeLast(29) else it } ?: "默认路由"
+                Text(
+                    "规则模式预览 · $source → $label",
+                    color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                )
+            } else if (Runtime.effectiveMode != "rule") {
+                Text("网站分流仅在规则模式下生效", fontSize = 13.sp, color = LocalSuperVpnColors.current.warning)
+            }
+            message?.let {
+                Text(
+                    it, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+    ) {
+        if (result.rows.isEmpty()) {
+            item {
+                EmptyStateCard(
+                    AppIcons.Routing, "没有匹配的规则", "可修改搜索条件，或添加新的域名规则。",
+                    actionLabel = "添加规则", onAction = { adding = true },
+                )
+            }
+        } else {
+            items(result.rows, key = { it.id }) { rule ->
+                WebsiteRuleRow(
+                    rule,
+                    onEdit = { editing = rule },
+                    onToggle = { Runtime.updateWebsiteRule(rule.id, enabled = it) },
+                )
+            }
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = { showAddDialog = true },
-                    shape = RoundedCornerShape(CardRadius),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(AppIcons.Plus, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("添加网站规则", fontSize = 12.sp)
+    if (adding || editing != null) {
+        val current = editing
+        WebsiteRuleDialog(
+            existing = current,
+            initialDomain = result.domain.orEmpty(),
+            onDismiss = { adding = false; editing = null },
+            onDelete = { deleting = current; editing = null },
+        ) { domain, action ->
+            val error = if (current == null) Runtime.addWebsiteRule(domain, action)
+            else if (Runtime.updateWebsiteRule(current.id, action = action)) null else "保存失败，请重试"
+            if (error == null) {
+                if (current == null) {
+                    query = ""
+                    filter = "all"
+                    listState.requestScrollToItem(0)
                 }
-                OutlinedButton(
-                    onClick = { Runtime.restoreDomesticPresets() },
-                    shape = RoundedCornerShape(CardRadius),
-                ) {
-                    Text("恢复国内直连预设", fontSize = 12.sp)
-                }
+                message = if (current == null) "已添加规则" else "已更新 ${current.domain}"
+                adding = false
+                editing = null
             }
+            error
         }
+    }
 
-        item {
+    deleting?.let { rule ->
+        ToolConfirmation(
+            "删除规则？", "将移除 ${rule.domain} 及其子域名对应的这条规则。", "删除",
+            destructive = true, onDismiss = { deleting = null },
+        ) {
+            message = if (Runtime.removeWebsiteRule(rule.id)) "已删除 ${rule.domain}" else "删除失败，请重试"
+            deleting = null
+        }
+    }
+
+    if (restoring) {
+        ToolConfirmation(
+            "恢复国内直连预设？", "只补充缺失的预设，保留现有规则和已停用的设置。", "恢复",
+            onDismiss = { restoring = false },
+        ) {
+            val before = Runtime.data.websiteRules.size
+            message = if (Runtime.restoreDomesticPresets()) {
+                "已补充 ${Runtime.data.websiteRules.size - before} 条国内直连规则"
+            } else "恢复失败，请重试"
+            restoring = false
+            listState.requestScrollToItem(0)
+        }
+    }
+}
+
+@Composable
+private fun WebsiteRuleRow(rule: WebsiteRule, onEdit: () -> Unit, onToggle: (Boolean) -> Unit) {
+    val ext = LocalSuperVpnColors.current
+    val colors = MaterialTheme.colorScheme
+    val (background, foreground) = when {
+        !rule.enabled -> colors.surfaceVariant to colors.onSurfaceVariant
+        rule.action == "proxy" -> colors.primaryContainer to colors.primary
+        rule.action == "reject" -> ext.dangerContainer to ext.danger
+        else -> ext.successContainer to ext.success
+    }
+    val badgeBackground by animateColorAsState(background, tween(160), label = "规则标签底色")
+    val badgeText by animateColorAsState(foreground, tween(160), label = "规则标签文字")
+    OutlinedCardBox(contentPadding = 0) {
+        Row(
+            Modifier.fillMaxWidth().padding(end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                Modifier.weight(1f).clickable(onClickLabel = "编辑规则", onClick = onEdit)
+                    .heightIn(min = 54.dp).padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BadgePill(ruleActions.first { it.first == rule.action }.second, badgeBackground, badgeText)
+                Text(
+                    rule.domain, modifier = Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = if (rule.enabled) colors.onSurface else colors.onSurfaceVariant,
+                )
+                Icon(AppIcons.Edit, null, modifier = Modifier.size(15.dp), tint = colors.onSurfaceVariant)
+            }
+            Switch(
+                checked = rule.enabled,
+                onCheckedChange = onToggle,
+                modifier = Modifier.semantics { contentDescription = "启用 ${rule.domain} 规则" },
+            )
+        }
+    }
+}
+
+@Composable
+private fun WebsiteRuleDialog(
+    existing: WebsiteRule?,
+    initialDomain: String,
+    onDismiss: () -> Unit,
+    onDelete: () -> Unit,
+    onSave: (String, String) -> String?,
+) {
+    var domain by remember { mutableStateOf(existing?.domain ?: initialDomain) }
+    var action by remember { mutableStateOf(existing?.action ?: "direct") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    FormDialog(
+        title = if (existing == null) "添加网站规则" else "编辑网站规则",
+        onDismiss = onDismiss,
+        error = error,
+        actions = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+            Button(
+                onClick = { error = onSave(domain, action) },
+                enabled = domain.isNotBlank() && action != existing?.action,
+                shape = RoundedCornerShape(CardRadius),
+            ) { Text(if (existing == null) "添加" else "保存") }
+        },
+    ) {
+        if (existing == null) {
             OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                placeholder = { Text("搜索域名（例如 bilibili.com）", fontSize = 12.sp) },
-                leadingIcon = { Icon(AppIcons.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                value = domain,
+                onValueChange = { domain = it; error = null },
+                label = { Text("域名或网址") },
+                placeholder = { Text("example.com") },
                 singleLine = true,
                 shape = RoundedCornerShape(CardRadius),
                 modifier = Modifier.fillMaxWidth(),
             )
-        }
-
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("all" to "全部", "direct" to "直连", "proxy" to "代理", "reject" to "拦截").forEach { (id, label) ->
-                    FilterChip(
-                        selected = actionFilter == id,
-                        onClick = { actionFilter = id },
-                        label = { Text(label, fontSize = 11.sp) },
-                        shape = RoundedCornerShape(CardRadius),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.primary,
-                        ),
-                    )
-                }
-            }
-        }
-
-        if (filtered.isEmpty()) {
-            item {
-                EmptyStateCard(
-                    icon = AppIcons.Routing,
-                    title = "没有匹配的网站规则",
-                    subtitle = "在规则模式下，网站分流规则优先于默认出站动作",
-                )
-            }
         } else {
-            items(filtered, key = { it.id }) { rule ->
-                WebsiteRuleCard(
-                    rule = rule,
-                    onCycleAction = {
-                        val next = when (rule.action) {
-                            "direct" -> "proxy"
-                            "proxy" -> "reject"
-                            else -> "direct"
-                        }
-                        Runtime.updateWebsiteRule(rule.id, action = next)
-                    },
-                    onToggle = { enabled -> Runtime.updateWebsiteRule(rule.id, enabled = enabled) },
-                    onDelete = { Runtime.removeWebsiteRule(rule.id) },
-                )
+            Text(domain, fontWeight = FontWeight.SemiBold)
+        }
+        ToolChoices(ruleActions, action) { action = it }
+        Text("匹配域名和子域名，优先采用更具体的域名规则。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (existing != null) {
+            TextButton(onClick = onDelete) {
+                Text("删除规则", color = MaterialTheme.colorScheme.error)
             }
         }
     }
+}
 
-    if (showAddDialog) {
-        AddWebsiteRuleDialog(
-            onDismiss = { showAddDialog = false },
-            onAdd = { domain, action ->
-                val err = Runtime.addWebsiteRule(domain, action)
-                if (err == null) showAddDialog = false
-                err
-            },
+@Suppress("DEPRECATION")
+private fun loadInstalledApps(pm: PackageManager, self: String): List<InstalledAppItem> {
+    val map = linkedMapOf<String, ApplicationInfo>()
+    val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    pm.queryIntentActivities(launcher, 0).forEach { resolve ->
+        val info = resolve.activityInfo?.applicationInfo ?: return@forEach
+        if (info.packageName != self && info.enabled) map[info.packageName] = info
+    }
+    runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList()).forEach { info ->
+        if (info.packageName != self && info.enabled) map[info.packageName] = info
+    }
+    return map.values.map { info ->
+        InstalledAppItem(
+            packageName = info.packageName,
+            label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName),
+            isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
         )
-    }
+    }.sortedWith(compareBy<InstalledAppItem> { it.isSystem }.thenBy { it.label.lowercase() })
 }
 
 @Composable
-private fun WebsiteRuleCard(
-    rule: WebsiteRule,
-    onCycleAction: () -> Unit,
-    onToggle: (Boolean) -> Unit,
-    onDelete: () -> Unit,
-) {
-    val (actionLabel, bg, fg) = when (rule.action) {
-        "proxy" -> Triple("代理", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary)
-        "reject" -> Triple("拦截", DangerSoft, Danger)
-        else -> Triple("直连", SuccessSoft, Success)
-    }
-    OutlinedCardBox(contentPadding = 11) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(
-                    rule.domain,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = if (rule.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.clickable { onCycleAction() },
-                ) {
-                    BadgePill(actionLabel, background = bg, contentColor = fg)
-                    Text("点击切换动作", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            Switch(checked = rule.enabled, onCheckedChange = onToggle)
-            IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-                Icon(AppIcons.Trash, contentDescription = "删除规则", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-@Composable
-private fun AddWebsiteRuleDialog(
-    onDismiss: () -> Unit,
-    onAdd: (domain: String, action: String) -> String?,
-) {
-    var domain by remember { mutableStateOf("") }
-    var action by remember { mutableStateOf("direct") }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(CardRadius),
-        title = { Text("添加网站规则", fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = domain,
-                    onValueChange = { domain = it; error = null },
-                    label = { Text("域名或网址", fontSize = 12.sp) },
-                    placeholder = { Text("例如 example.com", fontSize = 12.sp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(CardRadius),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("direct" to "直连", "proxy" to "代理", "reject" to "拦截").forEach { (id, label) ->
-                        FilterChip(
-                            selected = action == id,
-                            onClick = { action = id },
-                            label = { Text(label, fontSize = 12.sp) },
-                            shape = RoundedCornerShape(CardRadius),
-                        )
-                    }
-                }
-                error?.let { Text(it, color = Danger, fontSize = 12.sp) }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { error = onAdd(domain, action) },
-                enabled = domain.isNotBlank(),
-                shape = RoundedCornerShape(CardRadius),
-            ) { Text("添加") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
-}
-
-@Composable
-private fun PerAppRoutingTab() {
+private fun PerAppRoutingTab(onBack: (() -> Unit)?, openWebsites: () -> Unit) {
     val context = LocalContext.current
     val settings = Runtime.data.settings
-    var search by remember { mutableStateOf("") }
-    var showSystemApps by remember { mutableStateOf(false) }
+    // Allow browsing the picker before changing the saved routing policy.
+    var choosingOnly by remember { mutableStateOf(false) }
+    val mode = if (choosingOnly) "only" else settings.perAppMode
+    var query by remember { mutableStateOf("") }
+    var showSystem by remember { mutableStateOf(false) }
+    var onlySelected by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    var removingLast by remember { mutableStateOf<String?>(null) }
     var apps by remember { mutableStateOf<List<InstalledAppItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    var revision by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(revision, mode != "all") {
         loading = true
-        apps = withContext(Dispatchers.IO) {
-            val pm = context.packageManager
-            val selfPkg = context.packageName
-            runCatching {
-                val map = linkedMapOf<String, ApplicationInfo>()
-                val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                pm.queryIntentActivities(launcherIntent, 0).forEach { resolve ->
-                    val info = resolve.activityInfo?.applicationInfo ?: return@forEach
-                    if (info.packageName != selfPkg) map[info.packageName] = info
-                }
-                runCatching {
-                    pm.getInstalledApplications(0).forEach { info ->
-                        if (info.packageName != selfPkg && !map.containsKey(info.packageName)) {
-                            map[info.packageName] = info
-                        }
-                    }
-                }
-                map.values
-                    .map { info ->
-                        InstalledAppItem(
-                            packageName = info.packageName,
-                            label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName),
-                            isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
-                        )
-                    }
-                    .sortedWith(compareBy<InstalledAppItem> { it.isSystem }.thenBy { it.label.lowercase() })
-            }.getOrDefault(emptyList())
+        if (mode == "all") return@LaunchedEffect
+        val result = withContext(Dispatchers.IO) {
+            runCatching { loadInstalledApps(context.packageManager, context.packageName) }
         }
+        failed = result.isFailure
+        apps = result.getOrDefault(emptyList())
         loading = false
     }
 
-    val selectedSet = remember(settings.perAppPackages) { settings.perAppPackages.toSet() }
-    val filteredApps = remember(apps, search, showSystemApps, selectedSet) {
-        apps.filter { app ->
-            val sysOk = showSystemApps || !app.isSystem || selectedSet.contains(app.packageName)
-            val queryOk = search.isBlank() ||
-                app.label.contains(search, ignoreCase = true) ||
-                app.packageName.contains(search, ignoreCase = true)
-            sysOk && queryOk
-        }.sortedByDescending { selectedSet.contains(it.packageName) }
+    val selected = remember(settings.perAppPackages) { settings.perAppPackages.toSet() }
+    val filtered = remember(apps, query, showSystem, onlySelected, selected) {
+        filterApps(apps, selected, query, showSystem, onlySelected)
+    }
+    val available = remember(apps, selected) { apps.count { it.packageName in selected } }
+    val lacksSelection = mode == "only" && !loading && !failed && available == 0
+    LaunchedEffect(choosingOnly, loading, failed, available) {
+        // Reuse an existing list when switching back from "all" or "bypass",
+        // but only after the installed application list has been checked.
+        if (choosingOnly && !loading && !failed && available > 0) {
+            Runtime.setPerAppConfig("only", settings.perAppPackages)
+            choosingOnly = false
+        }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            OutlinedCardBox {
-                Text("应用分流模式", style = MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf("all" to "全部代理", "bypass" to "绕过选中", "only" to "仅代理选中").forEach { (mode, label) ->
-                        FilterChip(
-                            selected = settings.perAppMode == mode,
-                            onClick = { Runtime.setPerAppConfig(mode, settings.perAppPackages) },
-                            label = { Text(label, fontSize = 11.sp) },
-                            shape = RoundedCornerShape(CardRadius),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.primary,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
+    val listState = rememberLazyListState()
+    PinnedToolList(
+        state = listState,
+        title = {
+            PageTopBar(title = "应用分流", onBack = onBack, actions = {
+                if (mode != "all") {
+                    IconButton(onClick = { revision++ }, enabled = !loading) { Icon(AppIcons.Refresh, "刷新应用列表") }
+                }
+                IconButton(onClick = openWebsites) { Icon(AppIcons.Globe, "网站分流") }
+            })
+        },
+        controls = {
+            ToolChoices(appModes, mode) { next ->
+                choosingOnly = next == "only"
+                if (!choosingOnly) Runtime.setPerAppConfig(next, settings.perAppPackages)
+                onlySelected = false
+                listState.requestScrollToItem(0)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                when {
+                    choosingOnly -> "选择一个可用应用后自动保存。当前仍使用「${appModes.first { it.first == settings.perAppMode }.second}」。"
+                    lacksSelection -> "没有可用的已选应用，请重新选择或切换到「全部应用」。"
+                    mode == "bypass" -> "已选的 ${selected.size} 个应用绕过 VPN，其他应用交给 VPN。"
+                    mode == "only" -> "仅接管已选的 ${selected.size} 个应用，其他应用直接联网。"
+                    else -> "除 SuperVPN 自身外，所有应用都交给 VPN。实际流量去向由出站模式和规则决定。"
+                },
+                fontSize = 13.sp, lineHeight = 19.sp,
+                color = if (lacksSelection && !choosingOnly) LocalSuperVpnColors.current.warning
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        filters = {
+            if (mode != "all") ToolSearch(query, "搜索应用名称或包名") {
+                query = it
+                listState.requestScrollToItem(0)
+            }
+        },
+        status = {
+            if (mode != "all") {
+                Row(
+                    Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = onlySelected,
+                        onClick = { onlySelected = !onlySelected; listState.requestScrollToItem(0) },
+                        label = { Text("仅已选", fontSize = 12.sp) },
+                        shape = RoundedCornerShape(CardRadius),
+                    )
+                    FilterChip(
+                        selected = showSystem, enabled = !onlySelected,
+                        onClick = { showSystem = !showSystem; listState.requestScrollToItem(0) },
+                        label = { Text("含系统", fontSize = 12.sp) },
+                        shape = RoundedCornerShape(CardRadius),
+                    )
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { clearing = true }, enabled = selected.isNotEmpty() && !loading) {
+                        Icon(AppIcons.Trash, "清空已选应用", modifier = Modifier.size(19.dp))
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    when (settings.perAppMode) {
-                        "bypass" -> "下方勾选的应用将直接连接网络，不经过 VPN 隧道（重连生效）。"
-                        "only" -> "仅下方勾选的应用流量经过 VPN 隧道，其余应用直连（重连生效）。"
-                        else -> "除本应用自身外，设备上的全部应用流量均由 VPN 接管。"
-                    },
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            }
+        },
+    ) {
+        if (mode != "all") {
+            when {
+                loading -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                failed -> item {
+                    EmptyStateCard(
+                        AppIcons.Apps, "无法读取应用列表", "请检查系统权限，或稍后再试。",
+                        actionLabel = "重试", onAction = { revision++ },
+                    )
+                }
+                filtered.isEmpty() -> item {
+                    EmptyStateCard(
+                        AppIcons.Apps, "没有符合条件的应用", "请调整筛选条件或刷新应用列表。",
+                        actionLabel = "查看全部", onAction = { query = ""; onlySelected = false; showSystem = true },
+                    )
+                }
+                else -> items(filtered, key = { it.packageName }) { app ->
+                    val checked = app.packageName in selected
+                    AppChoice(app, checked) { value ->
+                        val next = if (value) selected + app.packageName else selected - app.packageName
+                        if (mode == "only" && apps.none { it.packageName in next }) {
+                            removingLast = app.packageName
+                        } else if (Runtime.setPerAppConfig(mode, next.toList())) {
+                            choosingOnly = false
+                        }
+                    }
+                }
             }
         }
+    }
 
-        if (settings.perAppMode != "all") {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = search,
-                        onValueChange = { search = it },
-                        placeholder = { Text("搜索应用名称或包名", fontSize = 12.sp) },
-                        leadingIcon = { Icon(AppIcons.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(CardRadius),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        FilterChip(
-                            selected = showSystemApps,
-                            onClick = { showSystemApps = !showSystemApps },
-                            label = { Text("显示系统应用", fontSize = 11.sp) },
-                            shape = RoundedCornerShape(CardRadius),
-                        )
-                        if (selectedSet.isNotEmpty()) {
-                            TextButton(onClick = { Runtime.setPerAppConfig(settings.perAppMode, emptyList()) }) {
-                                Text("清空已选 (${selectedSet.size})", fontSize = 12.sp, color = Danger)
-                            }
-                        }
-                    }
-                }
+    if (clearing) {
+        val only = mode == "only"
+        ToolConfirmation(
+            if (only) "清空并切换到全部应用？" else "清空已选应用？",
+            "将移除全部 ${selected.size} 项，包括未显示的应用。" +
+                if (only) "切换后，除 SuperVPN 自身外的应用都将交给 VPN。" else "",
+            if (only) "切换并清空" else "清空", destructive = true, onDismiss = { clearing = false },
+        ) {
+            if (Runtime.setPerAppConfig(if (only) "all" else mode, emptyList())) {
+                onlySelected = false
+                choosingOnly = false
             }
+            clearing = false
+        }
+    }
 
-            if (loading) {
-                item {
-                    OutlinedCardBox { Text("正在读取已安装应用列表…", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                }
-            } else {
-                items(filteredApps, key = { it.packageName }) { app ->
-                    val checked = selectedSet.contains(app.packageName)
-                    OutlinedCardBox(
-                        modifier = Modifier.clickable {
-                            val next = if (checked) settings.perAppPackages - app.packageName else settings.perAppPackages + app.packageName
-                            Runtime.setPerAppConfig(settings.perAppMode, next)
-                        },
-                        contentPadding = 10,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = { isChecked ->
-                                    val next = if (isChecked) settings.perAppPackages + app.packageName else settings.perAppPackages - app.packageName
-                                    Runtime.setPerAppConfig(settings.perAppMode, next)
-                                },
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(app.label, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(app.packageName, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            if (app.isSystem) {
-                                BadgePill("系统", background = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
+    removingLast?.let { pkg ->
+        ToolConfirmation(
+            "需要保留一个可用应用",
+            "请先勾选其他应用再移除这一项。也可以切换到「全部应用」，让 VPN 接管除 SuperVPN 自身外的所有应用。",
+            "切换到全部应用", onDismiss = { removingLast = null },
+        ) {
+            if (Runtime.setPerAppConfig("all", (selected - pkg).toList())) {
+                onlySelected = false
+                choosingOnly = false
             }
+            removingLast = null
+        }
+    }
+}
+
+@Composable
+private fun AppChoice(app: InstalledAppItem, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val tint by animateColorAsState(
+        if (checked) colors.primaryContainer else colors.surface, tween(160), label = "应用选中底色",
+    )
+    OutlinedCardBox(
+        modifier = Modifier.clip(RoundedCornerShape(CardRadius))
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange),
+        containerColor = tint, contentPadding = 0,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Checkbox(checked = checked, onCheckedChange = null)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    app.label, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = if (app.available) colors.onSurface else LocalSuperVpnColors.current.warning,
+                )
+                Text(app.packageName, fontSize = 12.sp, color = colors.onSurfaceVariant)
+            }
+            if (app.isSystem) BadgePill("系统", colors.surfaceVariant, colors.onSurfaceVariant)
         }
     }
 }
