@@ -68,7 +68,7 @@ private fun displayDate(value: String): LocalDate? {
 }
 
 internal fun usageFromName(name: String): SubscriptionUsage? {
-    if (name.length !in 4..100) return null
+    if (name.length !in 4..100 || (':' !in name && '：' !in name)) return null
     val (label, raw) = infoName.matchEntire(name.trim())?.destructured ?: return null
     val value = raw.trim()
     val isTime = timeValue.matches(value) || displayDate(value) != null

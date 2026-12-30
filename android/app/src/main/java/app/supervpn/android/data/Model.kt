@@ -15,7 +15,10 @@ data class Node(
     val rawLink: String? = null,
     val favorite: Boolean = false,
     val originalName: String? = null,
-)
+) {
+    // Node snapshots are immutable. ConfigBuilder always edits a detached copy.
+    internal val encodedOutbound: String by lazy { outbound.toString() }
+}
 
 data class SubscriptionUsage(
     val upload: Long? = null,
@@ -114,7 +117,8 @@ data class AppData(
     fun toJson(): String {
         val root = JSONObject()
         root.put("version", 2)
-        root.put("nodes", JSONArray().apply {
+        val nativeRows = NativeState.encode(nodes)
+        if (nativeRows == null) root.put("nodes", JSONArray().apply {
             nodes.forEach { node ->
                 put(JSONObject().apply {
                     put("id", node.id)
@@ -171,12 +175,16 @@ data class AppData(
             put("sortNodesByLatency", settings.sortNodesByLatency)
             put("hideUnavailableNodes", settings.hideUnavailableNodes)
         })
-        return root.toString()
+        if (nativeRows == null) return root.toString()
+        val metadata = root.toString()
+        return buildString(metadata.length + nativeRows.length + 9) {
+            append(metadata, 0, metadata.length - 1)
+            append(",\"nodes\":").append(nativeRows).append('}')
+        }
     }
 
     companion object {
-        fun fromJson(text: String): AppData {
-            val root = JSONObject(text)
+        private fun readNodes(root: JSONObject): List<Node> {
             val nodes = mutableListOf<Node>()
             root.optJSONArray("nodes")?.let { array ->
                 for (i in 0 until array.length()) {
@@ -196,6 +204,13 @@ data class AppData(
                     )
                 }
             }
+            return nodes
+        }
+
+        fun fromJson(text: String): AppData {
+            val decoded = NativeState.decode(text)
+            val root = decoded?.first ?: JSONObject(text)
+            val nodes = decoded?.second ?: readNodes(root)
             val subscriptions = mutableListOf<Subscription>()
             root.optJSONArray("subscriptions")?.let { array ->
                 for (i in 0 until array.length()) {

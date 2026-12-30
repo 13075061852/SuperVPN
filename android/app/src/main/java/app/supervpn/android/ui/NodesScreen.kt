@@ -6,11 +6,12 @@ import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,7 +35,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -62,12 +63,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalContext
@@ -88,6 +89,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun NodesScreen(
     initialGroupId: String? = null,
+    active: Boolean = true,
     onOpenImport: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -146,7 +148,7 @@ fun NodesScreen(
             }
         }
     }
-    BackHandler(enabled = searching) { closeSearch() }
+    BackHandler(enabled = active && searching) { closeSearch() }
     LaunchedEffect(locate) {
         if (locate) {
             try {
@@ -162,7 +164,7 @@ fun NodesScreen(
         Crossfade(
             targetState = searching,
             animationSpec = tween(160),
-            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp),
+            modifier = Modifier.padding(start = SectionGap, end = SectionGap, top = 6.dp),
             label = "搜索栏",
         ) { showSearch ->
             if (showSearch) {
@@ -216,11 +218,18 @@ fun NodesScreen(
             }
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val allowGrid = maxWidth >= 340.dp && LocalDensity.current.fontScale <= 1.15f
+            val fontScale = LocalDensity.current.fontScale
+            val allowGrid = maxWidth >= 340.dp && fontScale <= 1.15f
             val compact = (twoColumns ?: (maxWidth >= 600.dp)) && allowGrid
             val stacked = compact && maxWidth < 600.dp
+            // A region tile and three independent touch targets must still leave room for a name.
+            val cardWidth = if (compact) (maxWidth - SectionGap * 3) / 2 else maxWidth - SectionGap * 2
+            val stackActions = stacked || cardWidth < 196.dp + 104.dp * fontScale
             val short = maxHeight < 224.dp
-            val iconsOnly = short && maxWidth < 540.dp * LocalDensity.current.fontScale
+            val iconsOnly = maxWidth < (if (short) 540.dp else 232.dp) * fontScale
+            val hidden = matches.size - visible.size
+            val showHidden = !short && hidden > 0 && visible.isNotEmpty()
+            val compactSort = iconsOnly || (showHidden && maxWidth < 308.dp * fontScale)
             Column(Modifier.fillMaxSize()) {
                 if (data.nodes.isNotEmpty()) {
                     val canCancel = Runtime.testingAll && testJob?.isCompleted == false
@@ -233,8 +242,23 @@ fun NodesScreen(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             // Keep a usable list viewport even in landscape and with the IME open.
                             if (short) GroupStrip(groups, validGroup, Modifier.weight(1f), selectGroup)
-                            NodeOptions(sort, hide, compact, allowGrid, iconsOnly) { twoColumns = !compact }
-                            if (!short) Spacer(Modifier.weight(1f))
+                            NodeOptions(sort, hide, compact, allowGrid, compactSort) { twoColumns = !compact }
+                            if (showHidden) {
+                                Box(
+                                    Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(CardRadius))
+                                        .pressClickable(onClickLabel = "显示 $hidden 个检测失败的节点") {
+                                            Runtime.setHideUnavailableNodes(false)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        "已隐藏 $hidden 个", style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(CardRadius))
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                            } else if (!short) Spacer(Modifier.weight(1f))
                             val label = when {
                                 canCancel -> "取消 $tested/$testTotal"
                                 Runtime.testingAll -> "检测中"
@@ -254,17 +278,6 @@ fun NodesScreen(
                                     Text(label, fontSize = 13.sp)
                                 }
                             }
-                        }
-                        val hidden = matches.size - visible.size
-                        if (!short && hidden > 0 && visible.isNotEmpty()) {
-                            Text(
-                                "已隐藏 $hidden 个检测失败的节点，点击显示",
-                                color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(CardRadius))
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
-                                    .clickable { Runtime.setHideUnavailableNodes(false) }.padding(12.dp),
-                            )
                         }
                     }
                 }
@@ -291,23 +304,23 @@ fun NodesScreen(
                     }
                     if (visible.isEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            val hidden = matches.isNotEmpty()
+                            val allHidden = matches.isNotEmpty()
                             val noFavorites = validGroup == FAVORITE_NODES && query.isBlank()
                             EmptyStateCard(
                                 icon = if (noFavorites) StarOutline else AppIcons.Search,
                                 title = when {
-                                    hidden -> "已隐藏 ${matches.size} 个检测失败的节点"
+                                    allHidden -> "已隐藏 ${matches.size} 个检测失败的节点"
                                     noFavorites -> "还没有收藏"
                                     else -> "没有匹配的节点"
                                 },
                                 subtitle = when {
-                                    hidden -> "批量测速会重新检测这些节点。"
+                                    allHidden -> "批量测速会重新检测这些节点。"
                                     noFavorites -> "点击节点旁的星标，将常用线路放在这里。"
                                     else -> "试试其他关键词，或切换到全部节点。"
                                 },
-                                actionLabel = if (hidden) "显示隐藏节点" else "查看全部节点",
+                                actionLabel = if (allHidden) "显示隐藏节点" else "查看全部节点",
                                 onAction = {
-                                    if (hidden) Runtime.setHideUnavailableNodes(false)
+                                    if (allHidden) Runtime.setHideUnavailableNodes(false)
                                     else {
                                         group = ALL_NODES
                                         closeSearch()
@@ -320,11 +333,12 @@ fun NodesScreen(
                             NodeCard(
                                 node = node,
                                 modifier = Modifier.animateItem(
-                                    fadeInSpec = null, placementSpec = tween(180), fadeOutSpec = null,
+                                    fadeInSpec = tween(140), placementSpec = tween(210), fadeOutSpec = null,
                                 ),
                                 selected = node.id == selectedId,
                                 active = node.id == activeId,
                                 compact = stacked,
+                                stackActions = stackActions,
                                 onSelect = {
                                     if (Runtime.connected && node.id != activeId) switchId = node.id
                                     else if (node.id != selectedId) Runtime.selectNode(node.id)
@@ -386,20 +400,21 @@ private fun GroupStrip(
             state.animateScrollToItem(index)
         }
     }
-    LazyRow(modifier = modifier, state = state, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyRow(modifier = modifier.selectableGroup(), state = state, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(groups, key = { it.first }) { (id, label) ->
             val selected = selectedId == id
             val colors = MaterialTheme.colorScheme
             val background by animateColorAsState(
-                if (selected) colors.primary else colors.surfaceVariant, tween(180), label = "分组背景",
+                if (selected) colors.primary else colors.surface, tween(180), label = "分组背景",
             )
             val foreground by animateColorAsState(
                 if (selected) colors.onPrimary else colors.onSurfaceVariant, tween(180), label = "分组文字",
             )
             Box(
-                modifier = Modifier.widthIn(min = 54.dp, max = 204.dp).heightIn(min = 42.dp)
-                    .clip(RoundedCornerShape(CardRadius)).background(background)
-                    .selectable(selected, role = Role.Tab, onClick = { onSelect(id) }).padding(horizontal = 12.dp),
+                modifier = Modifier.widthIn(min = 54.dp, max = 204.dp).heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(CardRadius))
+                    .pressSelectable(selected, role = Role.Tab, pressedScale = 0.94f) { onSelect(id) }
+                    .background(background, RoundedCornerShape(CardRadius)).padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -461,6 +476,7 @@ private fun NodeCard(
     selected: Boolean,
     active: Boolean,
     compact: Boolean,
+    stackActions: Boolean,
     onSelect: () -> Unit,
     onTest: () -> Unit,
     onDetails: () -> Unit,
@@ -468,49 +484,79 @@ private fun NodeCard(
 ) {
     val colors = MaterialTheme.colorScheme
     val background by animateColorAsState(
-        if (selected) colors.primaryContainer else colors.surface, tween(200), label = "选中节点",
+        if (selected) colors.secondaryContainer else colors.surface, tween(200), label = "选中节点",
     )
     val border by animateColorAsState(
         if (selected) colors.primary else colors.outline, tween(200), label = "节点描边",
     )
     val shape = RoundedCornerShape(CardRadius)
     Card(
-        modifier = modifier.fillMaxWidth().clip(shape)
-            .selectable(selected, enabled = !Runtime.busy && !Runtime.modeBusy, role = Role.RadioButton, onClick = onSelect),
+        modifier = modifier.fillMaxWidth().clip(shape).pressSelectable(
+            selected, enabled = !Runtime.busy && !Runtime.modeBusy, pressedScale = 0.985f, onClick = onSelect,
+        ),
         shape = shape,
         colors = CardDefaults.cardColors(containerColor = background),
-        border = BorderStroke(1.dp, border),
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, border),
     ) {
+        val region = remember(node.name) { NodePresentation.regionCode(node.name) }
+        val narrow = stackActions && !compact
         val summary: @Composable (Modifier) -> Unit = { modifier ->
-            Column(modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    node.name,
-                    fontSize = 14.sp,
-                    lineHeight = 19.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    minLines = if (compact) 2 else 1,
-                    maxLines = if (compact) 2 else 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val prefix = when {
-                    active -> "已连接 · "
-                    selected -> "已选 · "
-                    else -> ""
+            Row(
+                modifier.padding(start = SectionGap, end = 4.dp, top = 9.dp, bottom = if (stackActions) 0.dp else 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (!compact) {
+                    val tile by animateColorAsState(
+                        if (selected) colors.primary else colors.primaryContainer, tween(180), label = "节点地区",
+                    )
+                    Box(
+                        Modifier.widthIn(min = 36.dp).heightIn(min = 36.dp).background(tile, shape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            region, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                            color = if (selected) colors.onPrimary else colors.primary,
+                        )
+                    }
                 }
-                val region = remember(node.name) { NodePresentation.regionCode(node.name) }
-                Text(
-                    "$prefix$region  ·  ${node.protocol}",
-                    color = when {
-                        active -> LocalSuperVpnColors.current.success
-                        selected -> colors.primary
-                        else -> colors.onSurfaceVariant
-                    },
-                    fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (narrow) 0.dp else 3.dp)) {
+                    Text(
+                        node.name,
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        minLines = if (compact) 2 else 1,
+                        maxLines = if (stackActions) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val prefix = when {
+                        active -> "已连接 · "
+                        selected -> "已选 · "
+                        else -> ""
+                    }
+                    val protocol = if (compact) "$region  ·  ${node.protocol}" else node.protocol
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "$prefix$protocol", Modifier.weight(1f),
+                            color = when {
+                                active -> LocalSuperVpnColors.current.success
+                                selected -> colors.primary
+                                else -> colors.onSurfaceVariant
+                            },
+                            fontSize = 12.sp, maxLines = if (narrow) 2 else 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        if (narrow) LatencyButton(node.id, onTest, Modifier.widthIn(min = 52.dp))
+                    }
+                }
             }
         }
         val favorite: @Composable () -> Unit = {
-            val scale by animateFloatAsState(if (node.favorite) 1.1f else 1f, tween(170), label = "收藏")
+            val scale by animateFloatAsState(
+                if (node.favorite) 1.08f else 1f,
+                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                label = "收藏",
+            )
             val starColor by animateColorAsState(
                 if (node.favorite) colors.primary else colors.onSurfaceVariant, tween(160), label = "收藏图标",
             )
@@ -518,7 +564,7 @@ private fun NodeCard(
                 Icon(
                     if (node.favorite) StarFilled else StarOutline,
                     if (node.favorite) "取消收藏" else "收藏节点",
-                    modifier = Modifier.size(20.dp).scale(scale),
+                    modifier = Modifier.size(20.dp).graphicsLayer { scaleX = scale; scaleY = scale },
                     tint = starColor,
                 )
             }
@@ -529,7 +575,7 @@ private fun NodeCard(
             }
         }
         if (compact) {
-            summary(Modifier.fillMaxWidth().padding(horizontal = 10.dp))
+            summary(Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 favorite()
                 LatencyButton(node.id, onTest, Modifier.weight(1f))
@@ -537,13 +583,20 @@ private fun NodeCard(
             }
         } else {
             Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 62.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                favorite()
-                summary(Modifier.weight(1f).padding(end = 4.dp))
-                LatencyButton(node.id, onTest, Modifier.widthIn(min = 52.dp))
-                more()
+                summary(Modifier.weight(1f))
+                if (narrow) {
+                    Column {
+                        favorite()
+                        more()
+                    }
+                } else {
+                    LatencyButton(node.id, onTest, Modifier.widthIn(min = 52.dp))
+                    favorite()
+                    more()
+                }
             }
         }
     }
@@ -567,7 +620,7 @@ private fun LatencyButton(id: String, onClick: () -> Unit, modifier: Modifier) {
     }
     Box(
         modifier = modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(CardRadius))
-            .clickable(enabled = !Runtime.testingAll, role = Role.Button, onClickLabel = "测试 TCP 延迟", onClick = onClick),
+            .pressClickable(enabled = !Runtime.testingAll, onClickLabel = "测试 TCP 延迟", pressedScale = 0.94f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = tint, fontSize = 12.sp, fontWeight = FontWeight.Medium)

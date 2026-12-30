@@ -8,10 +8,13 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -30,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,11 +41,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -97,26 +100,26 @@ internal fun <T> ToolChoices(
     onSelect: (T) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val dark = LocalSuperVpnColors.current.isDark
+    val selection = if (dark) colors.primaryContainer else colors.surface
+    val activeColor = if (dark) colors.onPrimaryContainer else colors.primary
     Row(
-        Modifier.fillMaxWidth().selectableGroup()
-            .background(colors.surfaceVariant, RoundedCornerShape(CardRadius)).padding(3.dp),
+        Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()
+            .background(colors.surfaceVariant, RoundedCornerShape(CardRadius)).padding(3.dp)
+            .selectionTrack(choices.indexOfFirst { it.first == selected }, choices.size, selection, 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         for ((value, title) in choices) {
             val active = value == selected
-            val background by animateColorAsState(
-                if (active) colors.surface else Color.Transparent,
-                tween(190), label = "选项底色",
-            )
             val foreground by animateColorAsState(
                 if (!enabled) colors.onSurface.copy(alpha = 0.5f)
-                else if (active) colors.primary else colors.onSurfaceVariant,
+                else if (active) activeColor else colors.onSurfaceVariant,
                 tween(190), label = "选项文字",
             )
             Column(
-                modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
-                    .background(background)
-                    .selectable(
+                modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(8.dp))
+                    .pressSelectable(
+                        pressedScale = 0.94f,
                         selected = active,
                         enabled = enabled,
                         role = Role.RadioButton,
@@ -127,7 +130,8 @@ internal fun <T> ToolChoices(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(
-                    title, color = foreground, fontSize = 13.sp, lineHeight = 18.sp,
+                    title, color = foreground,
+                    style = MaterialTheme.typography.titleSmall.copy(lineHeight = 18.sp, lineBreak = LineBreak.Heading),
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     textAlign = TextAlign.Center,
                 )
@@ -151,6 +155,11 @@ internal fun ToolSearch(query: String, hint: String, onUpdate: (String) -> Unit)
                 }
             }
         },
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+            focusedContainerColor = MaterialTheme.colorScheme.surface,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+        ),
         textStyle = MaterialTheme.typography.bodyMedium,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
@@ -182,4 +191,3 @@ internal fun ToolConfirmation(
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
-

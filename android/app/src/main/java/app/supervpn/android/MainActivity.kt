@@ -7,24 +7,19 @@ import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.ViewTreeObserver
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -34,7 +29,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -47,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import app.supervpn.android.data.CrashGuard
 import app.supervpn.android.data.Runtime
 import app.supervpn.android.data.needsAppSelection
@@ -63,14 +58,21 @@ class MainActivity : ComponentActivity() {
     private val consentLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val start = pendingStartAfterConsent
         pendingStartAfterConsent = false
-        if (start && result.resultCode == Activity.RESULT_OK) startTunnel()
+        if (start && result.resultCode == Activity.RESULT_OK) continueAfterLoad(::startTunnel)
         else if (start) Runtime.lastError = "未获得 VPN 授权，请点击连接后允许系统请求"
     }
 
     private val notificationLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (pendingStartAfterConsent) {
             pendingStartAfterConsent = false
-            prepareVpn()
+            continueAfterLoad(::prepareVpn)
+        }
+    }
+
+    // A restored permission result can arrive before a new process finishes reading its profile.
+    private fun continueAfterLoad(action: () -> Unit) {
+        lifecycleScope.launch {
+            if (Runtime.awaitStartup()) action()
         }
     }
 
@@ -84,10 +86,15 @@ class MainActivity : ComponentActivity() {
         pendingStartAfterConsent = savedInstanceState?.getBoolean("pendingStart") == true
         try {
             val previousCrash = CrashGuard.read(this)
+            if (Runtime.loading) avoidStartupFlash()
             setContent {
                 SuperVpnTheme(themeMode = Runtime.data.settings.themeMode) {
                     Surface(modifier = Modifier.fillMaxSize()) {
-                        SuperVpnApp(
+                        if (Runtime.loading) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+                            }
+                        } else SuperVpnApp(
                             initialCrashReport = previousCrash,
                             onConnect = { connect() },
                             onDisconnect = {
@@ -105,6 +112,19 @@ class MainActivity : ComponentActivity() {
             CrashGuard.record(this, "MainActivity.onCreate", t)
             showFallbackCrashView(t)
         }
+    }
+
+    private fun avoidStartupFlash() {
+        // Keep the launch window for short reads only. Longer reads show progress, never an empty library.
+        val root = window.decorView
+        val deadline = SystemClock.uptimeMillis() + 180L
+        root.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (Runtime.loading && SystemClock.uptimeMillis() < deadline) return false
+                root.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        })
     }
 
     private fun showFallbackCrashView(error: Throwable) {
@@ -236,6 +256,14 @@ internal fun SuperVpnApp(
         currentTab = AppTab.Proxies
     }
 
+    fun openToolFromHome(destination: ToolDestination) {
+        // A saved subtab from the last visit must not override an explicit shortcut.
+        screens.removeState(AppTab.Tools.name)
+        toolDestination = destination
+        toolFromHome = true
+        currentTab = AppTab.Tools
+    }
+
     fun select(tab: AppTab) {
         if (tab == AppTab.Tools) {
             toolFromHome = false
@@ -272,11 +300,9 @@ internal fun SuperVpnApp(
             }
         },
     ) { padding ->
-        AnimatedContent(
+        PageTransition(
             targetState = currentTab,
-            transitionSpec = {
-                (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 60 }) togetherWith fadeOut(tween(110))
-            },
+            forward = { from, to -> to.ordinal > from.ordinal },
             label = "主页面切换",
             modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(),
         ) { tab ->
@@ -290,15 +316,12 @@ internal fun SuperVpnApp(
                                 onOpenNodes = { showNodes(null) },
                                 onOpenImport = { importAction = ImportAction.Edit },
                                 onQuickImport = { importAction = it },
-                                onOpenTool = {
-                                    toolDestination = it
-                                    toolFromHome = true
-                                    currentTab = AppTab.Tools
-                                },
+                                onOpenTool = ::openToolFromHome,
                             )
                             AppTab.Proxies -> key(nodeKey) {
                                 NodesScreen(
                                     initialGroupId = nodeSource,
+                                    active = currentTab == AppTab.Proxies,
                                     onOpenImport = { importAction = ImportAction.Edit },
                                 )
                             }
@@ -309,6 +332,7 @@ internal fun SuperVpnApp(
                             )
                             AppTab.Tools -> ToolsScreen(
                                 destination = toolDestination,
+                                active = currentTab == AppTab.Tools,
                                 onNavigate = {
                                     if (it == ToolDestination.Menu && toolFromHome) select(AppTab.Dashboard)
                                     else toolDestination = it
@@ -344,11 +368,7 @@ internal fun SuperVpnApp(
             dismissButton = {
                 TextButton(onClick = {
                     Runtime.needsAppSelection = false
-                    // A previously saved website tab must not override this direct link.
-                    screens.removeState(AppTab.Tools.name)
-                    toolDestination = ToolDestination.AccessControl
-                    toolFromHome = true
-                    currentTab = AppTab.Tools
+                    openToolFromHome(ToolDestination.AccessControl)
                 }) { Text("选择应用") }
             },
         )
@@ -401,7 +421,12 @@ private fun BottomTabs(current: AppTab, select: (AppTab) -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars)) {
             HorizontalDivider(color = LocalSuperVpnColors.current.divider, thickness = 0.8.dp)
-            Row(Modifier.fillMaxWidth().selectableGroup()) {
+            Row(
+                Modifier.fillMaxWidth().selectableGroup().selectionTrack(
+                    current.ordinal, AppTab.entries.size, MaterialTheme.colorScheme.primaryContainer,
+                    CardRadius, tabIcons = true,
+                ),
+            ) {
                 AppTab.entries.forEach { tab ->
                     val selected = tab == current
                     val tint by animateColorAsState(
@@ -409,21 +434,17 @@ private fun BottomTabs(current: AppTab, select: (AppTab) -> Unit) {
                         tween(180), label = "导航颜色",
                     )
                     val scale by animateFloatAsState(
-                        if (selected) 1f else 0.94f, tween(160), label = "导航图标",
-                    )
-                    val bg by animateColorAsState(
-                        if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                        tween(200), label = "导航选中",
+                        if (selected) 1.04f else 0.94f, tween(200), label = "导航图标",
                     )
                     Column(
                         Modifier.weight(1f)
-                            .selectable(selected, role = Role.Tab) { select(tab) }
+                            .pressSelectable(selected, role = Role.Tab, pressedScale = 0.93f) { select(tab) }
                             .padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Box(
-                            Modifier.size(48.dp, 30.dp).background(bg, RoundedCornerShape(CardRadius)),
+                            Modifier.size(48.dp, 30.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(tab.iconVector(), null, Modifier.size(22.dp).graphicsLayer {

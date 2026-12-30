@@ -1,10 +1,10 @@
 package app.supervpn.android.ui
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,9 +52,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,6 +79,8 @@ private enum class SourceOrder(val label: String) {
     Count("节点最多"),
     Expiry("即将到期"),
 }
+
+private enum class UpdateState { Idle, Running, Failed, Complete }
 
 @Composable
 fun SubscriptionsScreen(
@@ -155,8 +159,8 @@ fun SubscriptionsScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-        Spacer(Modifier.height(8.dp))
+    Column(Modifier.fillMaxSize().padding(horizontal = SectionGap)) {
+        Spacer(Modifier.height(6.dp))
         PageTopBar(title = "订阅", badge = sorted.size.toString()) {
             if (sorted.isNotEmpty()) {
                 if (busy) {
@@ -216,6 +220,9 @@ fun SubscriptionsScreen(
             } else {
                 items(sorted, key = { it.id }) { subscription ->
                     SubscriptionCard(
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(140), placementSpec = tween(210), fadeOutSpec = null,
+                        ),
                         source = subscription,
                         now = now,
                         current = currentId == subscription.id,
@@ -309,6 +316,7 @@ fun SubscriptionsScreen(
 
 @Composable
 private fun SubscriptionCard(
+    modifier: Modifier,
     source: Subscription,
     now: Long,
     current: Boolean,
@@ -333,51 +341,70 @@ private fun SubscriptionCard(
     }
     val timestamp = if (source.updatedAt <= 0L) "尚未更新"
         else "${NodePresentation.formatRelativeTime(source.updatedAt, now)}更新"
-    val status = when {
-        updating -> if (stopping) "停止中" else "正在更新"
-        error != null -> "更新失败"
-        updated -> "已更新"
-        else -> timestamp
+    val update = when {
+        updating -> UpdateState.Running
+        error != null -> UpdateState.Failed
+        updated -> UpdateState.Complete
+        else -> UpdateState.Idle
+    }
+    val status = when (update) {
+        UpdateState.Running -> if (stopping) "停止中" else "正在更新"
+        UpdateState.Failed -> "更新失败"
+        UpdateState.Complete -> "已更新"
+        UpdateState.Idle -> timestamp
     }
     var menu by remember { mutableStateOf(false) }
     OutlinedCardBox(
-        modifier = Modifier.clip(RoundedCornerShape(CardRadius))
+        modifier = modifier.clip(RoundedCornerShape(CardRadius))
             .semantics { stateDescription = state + status }
-            .clickable(enabled = !busy, onClickLabel = "查看节点", onClick = onOpen),
-        borderColor = accent.copy(alpha = if (current) 0.58f else 0.24f),
+            .pressClickable(enabled = !busy, onClickLabel = "查看节点", pressedScale = 0.985f, onClick = onOpen),
+        borderColor = if (current) accent.copy(alpha = 0.7f) else colors.outline,
         contentPadding = 0,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().animateContentSize(tween(180)),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = SectionGap, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    Modifier.size(32.dp).background(colors.primaryContainer, RoundedCornerShape(8.dp)),
+                    Modifier.size(38.dp).background(if (current) accent else colors.primaryContainer, RoundedCornerShape(CardRadius)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(AppIcons.Subscriptions, null, Modifier.size(19.dp), tint = accent)
+                    Icon(AppIcons.Subscriptions, null, Modifier.size(21.dp), tint = if (current) colors.onPrimary else accent)
                 }
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    source.name, modifier = Modifier.weight(1f), color = accent,
-                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        source.name, style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "$state${source.count} 个节点   $status",
+                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp, lineBreak = LineBreak.Heading),
+                        color = when (update) {
+                            UpdateState.Running -> accent
+                            UpdateState.Failed -> ext.danger
+                            UpdateState.Complete -> ext.success
+                            UpdateState.Idle -> if (!current) colors.onSurfaceVariant else if (Runtime.connected) ext.success else accent
+                        },
+                    )
+                }
                 // All states use the menu's full touch target. A smaller spinner must not
                 // collapse the header or move the quota and subsequent cards.
                 Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                     IconButton(onClick = { menu = true }, enabled = !busy) {
-                        when {
-                            updating -> CircularProgressIndicator(
-                                Modifier.size(18.dp), strokeWidth = 2.dp, color = accent,
-                                trackColor = accent.copy(alpha = 0.15f),
-                            )
-                            error != null -> Icon(AppIcons.Info, "更新失败，打开订阅菜单", Modifier.size(20.dp), tint = ext.danger)
-                            updated -> Icon(AppIcons.Check, "订阅菜单", Modifier.size(20.dp), tint = ext.success)
-                            else -> Icon(AppIcons.MoreVert, "订阅菜单", Modifier.size(19.dp), tint = colors.onSurfaceVariant)
+                        Crossfade(update, animationSpec = tween(140), label = "订阅更新状态") {
+                            when (it) {
+                                UpdateState.Running -> CircularProgressIndicator(
+                                    Modifier.size(20.dp), strokeWidth = 2.dp, color = accent,
+                                    trackColor = accent.copy(alpha = 0.15f),
+                                )
+                                UpdateState.Failed -> Icon(AppIcons.Info, "更新失败，打开订阅菜单", Modifier.size(20.dp), tint = ext.danger)
+                                UpdateState.Complete -> Icon(AppIcons.Check, "订阅菜单", Modifier.size(20.dp), tint = ext.success)
+                                UpdateState.Idle -> Icon(AppIcons.MoreVert, "订阅菜单", Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+                            }
                         }
                     }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -407,9 +434,9 @@ private fun SubscriptionCard(
                     }
                 }
             }
-            HorizontalDivider(color = ext.divider, modifier = Modifier.padding(horizontal = 16.dp))
+            HorizontalDivider(color = ext.divider, modifier = Modifier.padding(horizontal = SectionGap))
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().padding(SectionGap),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SubscriptionQuota(source.usage, now, accent)
@@ -452,42 +479,67 @@ private fun SubscriptionQuota(usage: SubscriptionUsage?, now: Long, accent: Colo
         (usage?.percent ?: 0f) >= 90f -> ext.warning
         else -> accent
     }
+    val remaining = balance?.let(::quotaBytes) ?: usage?.remainingText
+    val remainingColor = when {
+        remaining == null -> muted
+        (usage?.percent ?: 0f) >= 90f -> tint
+        else -> colors.onSurface
+    }
+    val expiry = usage?.expire
+    val date = expiry?.let { NodePresentation.formatExpire(it) } ?: usage?.expiryText
+    val (expiryLabel, expiryColor) = when {
+        expiry == null -> "到期" to if (date == null) muted else colors.onSurface
+        expiry <= now / 1000L -> "已到期" to ext.danger
+        expiry <= now / 1000L + 7 * 86400L -> "即将到期" to ext.warning
+        else -> "到期" to colors.onSurface
+    }
+    // Keep long provider-specific descriptions and large text readable at full width.
+    if (LocalDensity.current.fontScale > 1.4f || (remaining?.length ?: 0) > 12 || (date?.length ?: 0) > 12) {
+        QuotaLine("剩余流量", remaining ?: "暂未提供", remainingColor)
+        QuotaLine(expiryLabel, date ?: "暂未提供", expiryColor)
+    } else {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("剩余流量", fontSize = 12.sp, color = muted)
+                Text(
+                    remaining ?: "暂未提供", fontSize = if (balance == null) 14.sp else 17.sp,
+                    lineHeight = 22.sp, fontWeight = if (remaining == null) FontWeight.Medium else FontWeight.SemiBold,
+                    color = remainingColor,
+                )
+            }
+            Column(
+                Modifier.weight(1f), horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(expiryLabel, fontSize = 12.sp, color = if (expiryColor == colors.onSurface) muted else expiryColor)
+                Text(
+                    date ?: "暂未提供", fontSize = 14.sp, lineHeight = 22.sp,
+                    fontWeight = FontWeight.Medium, color = expiryColor, textAlign = TextAlign.End,
+                )
+            }
+        }
+    }
     if (usage != null && used != null && quota != null && balance != null) {
+        val fraction by animateFloatAsState(usage.percent / 100f, tween(320), label = "流量用量")
+        val pill = RoundedCornerShape(3.dp)
+        Box(
+            Modifier.fillMaxWidth().height(6.dp).progressSemantics(usage.percent / 100f)
+                .background(tint.copy(alpha = if (ext.isDark) 0.20f else 0.13f), pill),
+        ) {
+            Box(Modifier.fillMaxWidth(fraction).height(6.dp).background(tint, pill))
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("已用 $used", Modifier.weight(1f), fontSize = 12.sp, lineHeight = 18.sp, color = muted)
             Text("共 $quota", Modifier.weight(1f), textAlign = TextAlign.End, fontSize = 12.sp, lineHeight = 18.sp, color = muted)
         }
-        val fraction by animateFloatAsState(usage.percent / 100f, tween(320), label = "流量用量")
-        val pill = RoundedCornerShape(3.dp)
-        Box(
-            Modifier.fillMaxWidth().height(5.dp).progressSemantics(fraction)
-                .background(accent.copy(alpha = if (ext.isDark) 0.20f else 0.13f), pill),
-        ) {
-            Box(Modifier.fillMaxWidth(fraction).height(5.dp).background(tint, pill))
-        }
-        QuotaLine("剩余流量", quotaBytes(balance), if (usage.percent >= 90f) tint else colors.onSurface)
     } else {
         if (used != null) QuotaLine("已用流量", used) else {
             usage?.upload?.let { QuotaLine("上传", quotaBytes(it)) }
             usage?.download?.let { QuotaLine("下载", quotaBytes(it)) }
         }
         if (quota != null) QuotaLine("总流量", quota)
-        if (usage?.remainingText != null) QuotaLine("剩余流量", usage.remainingText)
-        else if (usage?.hasTraffic != true) QuotaLine("剩余流量", "暂未提供", muted)
     }
     usage?.resetText?.let { QuotaLine("流量重置", it) }
-    val expiry = usage?.expire
-    if (expiry != null) {
-        val secondsLeft = expiry - now / 1000L
-        val date = NodePresentation.formatExpire(expiry)
-        when {
-            secondsLeft <= 0L -> QuotaLine("已到期", date, ext.danger)
-            secondsLeft <= 7 * 86400L -> QuotaLine("即将到期", date, ext.warning)
-            else -> QuotaLine("到期", date)
-        }
-    } else if (usage?.expiryText != null) {
-        QuotaLine("到期", usage.expiryText)
-    } else QuotaLine("到期", "暂未提供", muted)
     if (usage == null) return
     val cached = buildList {
         if (usage.cachedTraffic) add("流量")

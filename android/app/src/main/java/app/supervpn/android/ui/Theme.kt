@@ -1,6 +1,8 @@
 package app.supervpn.android.ui
 
 import android.app.Activity
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -9,8 +11,10 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -152,7 +156,20 @@ fun SuperVpnTheme(
         "light" -> false
         else -> isSystemInDarkTheme()
     }
-    val scheme = if (useDark) dark else light
+    // Blend the surfaces in place. Keep a single copy of the current screen and its running actions.
+    val shade by animateFloatAsState(if (useDark) 1f else 0f, tween(225), label = "主题明暗")
+    val darkContent = shade >= 0.5f
+    val scheme = when (shade) {
+        0f -> light
+        1f -> dark
+        else -> (if (darkContent) dark else light).copy(
+            background = lerp(light.background, dark.background, shade),
+            surface = lerp(light.surface, dark.surface, shade),
+            surfaceVariant = lerp(light.surfaceVariant, dark.surfaceVariant, shade),
+            primaryContainer = lerp(light.primaryContainer, dark.primaryContainer, shade),
+            outline = lerp(light.outline, dark.outline, shade),
+        )
+    }
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -162,12 +179,12 @@ fun SuperVpnTheme(
             @Suppress("DEPRECATION")
             window.navigationBarColor = scheme.surface.toArgb()
             val controller = WindowCompat.getInsetsController(window, view)
-            controller.isAppearanceLightStatusBars = !useDark
-            controller.isAppearanceLightNavigationBars = !useDark
+            controller.isAppearanceLightStatusBars = !darkContent
+            controller.isAppearanceLightNavigationBars = !darkContent
         }
     }
     CompositionLocalProvider(
-        LocalSuperVpnColors provides if (useDark) darkExtended else lightExtended,
+        LocalSuperVpnColors provides if (darkContent) darkExtended else lightExtended,
     ) {
         MaterialTheme(
             colorScheme = scheme,

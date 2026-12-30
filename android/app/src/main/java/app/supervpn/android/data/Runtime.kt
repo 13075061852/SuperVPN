@@ -50,7 +50,7 @@ object Runtime {
     private var appliedMode by mutableStateOf("rule")
     private var tunnelSettings by mutableStateOf<Settings?>(null)
     val effectiveSettings: Settings get() = tunnelSettings ?: data.settings
-    private val modeScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+    private val appScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     var modeBusy by mutableStateOf(false)
         private set
     var session by mutableLongStateOf(0L)
@@ -58,7 +58,10 @@ object Runtime {
     val effectiveMode: String get() = if (connected) appliedMode else data.settings.outboundMode
     internal val reconnectRequired: Boolean get() = pending.value != null
     var saveError by mutableStateOf<String?>(null)
-    private var loadFailed = false
+    private var startup: LibraryStartup? = null
+    internal val loading get() = startup?.state == LibraryStartup.State.Loading
+    internal val startupReady get() = startup?.state == LibraryStartup.State.Ready
+    internal suspend fun awaitStartup(): Boolean = startup?.awaitReady() == true
 
     // Real-time traffic telemetry from Clash API
     var telemetryAvailable by mutableStateOf(false)
@@ -89,16 +92,21 @@ object Runtime {
         }
     }
 
-    fun attach(store: Store) {
-        this.store = store
-        data = try {
-            DefaultWebsiteRules.seedIfNeeded(store.load())
-        } catch (_: Exception) {
-            // Never replace a temporarily inaccessible encrypted library with empty defaults.
-            loadFailed = true
-            lastError = "无法读取本机配置，已暂停写入。请解锁设备后重新打开应用"
-            return
-        }
+    internal fun attach(source: Lazy<Store>) {
+        if (startup != null) return
+        startup = LibraryStartup(
+            scope = appScope,
+            read = { source.value.load() },
+            publish = { initial ->
+                initializeHistory()
+                store = source.value
+                data = initial
+            },
+            onFailure = { lastError = "无法读取本机配置，已暂停写入。请解锁设备后重新打开应用" },
+        )
+    }
+
+    private fun initializeHistory() {
         if (speedHistory.isEmpty()) {
             repeat(30) { speedHistory.add(TrafficSample()) }
         }
@@ -255,11 +263,17 @@ object Runtime {
         }
     }
 
-    private fun persist(next: AppData, prepared: ByteArray? = null): Boolean {
-        if (loadFailed) {
-            saveError = "本机配置读取失败，已暂停写入以保护原数据"
-            return false
+    private fun canSave(): Boolean {
+        saveError = when (startup?.state) {
+            LibraryStartup.State.Loading -> "正在读取本机配置，请稍候"
+            LibraryStartup.State.Failed -> "本机配置读取失败，已暂停写入以保护原数据"
+            else -> return true
         }
+        return false
+    }
+
+    private fun persist(next: AppData, prepared: ByteArray? = null): Boolean {
+        if (!canSave()) return false
         if (data == next) return true
         try {
             store?.let { it.save(prepared ?: it.prepare(next)) }
@@ -291,7 +305,7 @@ object Runtime {
 
     private fun switchLive(mode: String, acknowledge: (Boolean) -> Unit) {
         // Leaving the dashboard must not interrupt a live mode change.
-        modeScope.launch {
+        appScope.launch {
             acknowledge(withContext(Dispatchers.IO) { ClashApiClient.patchMode(mode) })
         }
     }
@@ -387,6 +401,7 @@ object Runtime {
 
     /** Bulk merges and Keystore work can be expensive. Commit only to the same library snapshot. */
     suspend fun saveImport(plan: ImportPlan): Boolean {
+        if (!canSave()) return false
         val before = data
         val keepSelection = connected || busy
         val (next, prepared) = try {

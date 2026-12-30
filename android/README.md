@@ -7,6 +7,19 @@
 - 接管方式：Android `VpnService`（TUN 全局接管），前台服务常驻通知
 - 包名：`app.supervpn.android`，minSdk 26 / targetSdk 35，ABI：arm64-v8a、armeabi-v7a
 
+## Android 0.3.6
+
+- 在后台读取和解密配置并初始化默认规则。载入中不会连接或保存空数据，读取失败时继续禁写。
+- 大型节点库通过 Rust 批量读写节点 JSON。磁盘格式仍为 v2，Android Keystore 加密和 AtomicFile 写入不变。小型数据、旧格式、超出原生处理范围或原生库不可用时使用 Kotlin 实现。
+- 订阅刷新复用已序列化的出站配置，节点快照中的出站对象不得原地修改。构建隧道时始终使用副本。保持原有 sing-box 版本、协议选项、分流和证书策略。
+- Release 开启 R8 及资源精简，压缩原生库并保留 JNI 与 gomobile 接口。安装时会解压原生库，APK 大小不能代表安装后占用。默认包含两种 ARM 架构，单架构安装包只适用对应设备。
+
+## Android 0.3.5
+
+- 首页保留紫色连接卡片，集中展示代理模式、分流和网络设置。节点列表突出地区、延迟与收藏，订阅卡片并排显示剩余流量和到期日。
+- 工具页可直接切换主题。测速、分流、网络设置和日志页面适配小屏、大字及横屏，导航、筛选和按压操作加入过渡动画。
+- 修复首页快捷入口打开上次访问的子页、快速连点误触下一页开关，以及切页后立即返回时旧页面拦截返回的问题。
+
 ## Android 0.3.4
 
 - 节点、网站分流、应用分流和日志的搜索、筛选和操作区固定在列表上方。首页、订阅、工具和网络设置保留固定标题。网络测速滚到排行榜后，批量测速按钮保持可见。短横屏会合并控件行，极小高度下可单独滚动工具区。
@@ -46,7 +59,7 @@
 
 ## 构建
 
-需要：JDK 17、Android SDK（platform 35、build-tools 34.0.0）和仓库中的 Gradle Wrapper。重新生成内核时还需要 Android NDK 28.0.13004108 和 Go 1.23+。
+需要 JDK 17、Android SDK（platform 35、build-tools 34.0.0）、Android NDK 28.0.13004108、Rust stable 1.87+ 和仓库中的 Gradle Wrapper。重新生成内核时还需要 Go 1.23+。使用 rustup 时运行 `rustup target add aarch64-linux-android armv7-linux-androideabi`。确保 cargo 在 PATH 中，并将 ANDROID_NDK_HOME 指向对应 NDK，或使用 SDK 自带的 ndk 目录。
 
 1. 生成内核 AAR（`libbox.aar` 不提交仓库，约 23 MB）：
 
@@ -85,7 +98,12 @@ keytool -genkeypair -v -keystore android/keystore/supervpn-release.jks -storetyp
 
 ```powershell
 cd android
-.\gradlew.bat :app:testReleaseUnitTest :app:lintRelease
+cargo test --locked --release --manifest-path native/Cargo.toml
+cargo build --locked --release --manifest-path native/Cargo.toml
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "$PWD/native/target" }
+.\gradlew.bat "-Psupervpn.hostJni=$target/release" :app:testReleaseUnitTest :app:lintRelease
+# 下面按需选择一种架构构建。Gradle 会调用 cargo 交叉编译相应的 JNI 库。
+.\gradlew.bat "-Psupervpn.abi=arm64-v8a" :app:assembleRelease  # 仅 ARM64
 .\gradlew.bat :app:assembleRelease  # 已获本地打包授权时运行，生成 app/build/outputs/apk/release/app-release.apk
 ```
 

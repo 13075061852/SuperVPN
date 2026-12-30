@@ -97,10 +97,29 @@ class SuperVpnService : VpnService() {
             disconnect("已断开连接")
             return START_NOT_STICKY
         }
-        val snapshot = Runtime.data
         val nodeId = intent?.getStringExtra(EXTRA_NODE_ID)
+        if (nodeId == null || intent?.action != ACTION_START) {
+            disconnect("缺少连接配置")
+            return START_NOT_STICKY
+        }
+        // A queued start may outlive the process which requested it. A later stop,
+        // revocation or start must invalidate this waiter before it can open a tunnel.
+        if (!Runtime.startupReady) {
+            val request = ++generation
+            serviceScope.launch {
+                val ready = Runtime.awaitStartup()
+                if (request != generation) return@launch
+                if (ready) startRequestedNode(nodeId) else stopSelfSafely()
+            }
+            return START_STICKY
+        }
+        return startRequestedNode(nodeId)
+    }
+
+    private fun startRequestedNode(nodeId: String): Int {
+        val snapshot = Runtime.data
         val node = snapshot.nodes.firstOrNull { it.id == nodeId }
-        if (node == null || intent?.action != ACTION_START) {
+        if (node == null) {
             disconnect("缺少连接配置")
             return START_NOT_STICKY
         }

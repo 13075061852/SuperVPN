@@ -11,6 +11,7 @@ class LinkParseException(message: String) : Exception(message)
  * same node links and never silently drop transport parameters.
  */
 object LinkParser {
+    private val vlessUuid = Regex("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
     private val supported = setOf("http", "https", "socks", "socks5", "vless", "trojan", "ss", "anytls", "hysteria2", "hy2")
 
     fun parse(input: String): Node {
@@ -83,7 +84,7 @@ object LinkParser {
 
         if (type == "vless") {
             val uuid = uri.user ?: throw LinkParseException("VLESS UUID 无效")
-            if (!Regex("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$").matches(uuid)) throw LinkParseException("VLESS UUID 无效")
+            if (!vlessUuid.matches(uuid)) throw LinkParseException("VLESS UUID 无效")
             out.put("uuid", uuid)
             query["flow"]?.let { out.put("flow", it) }
             val encryption = query["encryption"]

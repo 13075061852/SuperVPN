@@ -3,16 +3,17 @@ package app.supervpn.android.ui
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +30,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -49,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -71,9 +74,9 @@ fun RoutingScreen(
     onBack: (() -> Unit)? = null,
 ) {
     var tab by rememberSaveable(initialTab) { mutableStateOf(initialTab) }
-    AnimatedContent(
+    PageTransition(
         targetState = tab,
-        transitionSpec = { fadeIn(tween(175)).togetherWith(fadeOut(tween(100))) },
+        forward = { _, to -> to == "apps" },
         label = "分流类别",
     ) { current ->
         if (current == "websites") {
@@ -138,27 +141,37 @@ private fun WebsiteRulesTab(onBack: (() -> Unit)?, openApps: () -> Unit) {
             }
         },
         status = {
-            Text(
-                "显示 ${result.rows.size} 条 · 共启用 $enabledCount 条 · 点按规则可编辑",
-                modifier = Modifier.padding(bottom = 4.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp,
-            )
-            if (result.domain != null) {
-                val action = result.match?.action ?: data.settings.defaultAction
-                val label = ruleActions.first { it.first == action }.second
-                val source = result.match?.domain?.let { if (it.length > 30) "…" + it.takeLast(29) else it } ?: "默认路由"
+            val colors = MaterialTheme.colorScheme
+            Column(Modifier.fillMaxWidth().animateContentSize(tween(160)), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    "规则模式预览 · $source → $label",
-                    color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    "显示 ${result.rows.size} 条 · 共启用 $enabledCount 条 · 点按编辑",
+                    color = colors.onSurfaceVariant, fontSize = 12.sp,
                 )
-            } else if (Runtime.effectiveMode != "rule") {
-                Text("网站分流仅在规则模式下生效", fontSize = 13.sp, color = LocalSuperVpnColors.current.warning)
-            }
-            message?.let {
-                Text(
-                    it, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                if (result.domain != null) {
+                    val action = result.match?.action ?: data.settings.defaultAction
+                    val label = ruleActions.first { it.first == action }.second
+                    val source = result.match?.domain?.let { if (it.length > 30) "…" + it.takeLast(29) else it } ?: "默认路由"
+                    Row(
+                        Modifier.fillMaxWidth().background(colors.primaryContainer, RoundedCornerShape(CardRadius))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(AppIcons.Routing, null, Modifier.size(18.dp), tint = colors.primary)
+                        Text(
+                            "规则模式预览 · $source → $label",
+                            color = colors.onPrimaryContainer, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                        )
+                    }
+                } else if (Runtime.effectiveMode != "rule") {
+                    Text("网站分流仅在规则模式下生效", fontSize = 13.sp, color = LocalSuperVpnColors.current.warning)
+                }
+                message?.let {
+                    Text(
+                        it, fontSize = 13.sp, color = colors.primary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         },
     ) {
@@ -229,6 +242,7 @@ private fun WebsiteRulesTab(onBack: (() -> Unit)?, openApps: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WebsiteRuleRow(rule: WebsiteRule, onEdit: () -> Unit, onToggle: (Boolean) -> Unit) {
     val ext = LocalSuperVpnColors.current
@@ -248,22 +262,33 @@ private fun WebsiteRuleRow(rule: WebsiteRule, onEdit: () -> Unit, onToggle: (Boo
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
-                Modifier.weight(1f).clickable(onClickLabel = "编辑规则", onClick = onEdit)
+                Modifier.weight(1f).pressClickable(onClickLabel = "编辑规则", onClick = onEdit, pressedScale = 0.985f)
                     .heightIn(min = 54.dp).padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                BadgePill(ruleActions.first { it.first == rule.action }.second, badgeBackground, badgeText)
-                Text(
-                    rule.domain, modifier = Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    color = if (rule.enabled) colors.onSurface else colors.onSurfaceVariant,
-                )
-                Icon(AppIcons.Edit, null, modifier = Modifier.size(15.dp), tint = colors.onSurfaceVariant)
+                FlowRow(
+                    Modifier.weight(1f),
+                    maxItemsInEachRow = if (LocalDensity.current.fontScale > 1.35f) 1 else 2,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(Modifier.align(Alignment.CenterVertically)) {
+                        BadgePill(ruleActions.first { it.first == rule.action }.second, badgeBackground, badgeText)
+                    }
+                    Text(
+                        rule.domain, modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
+                        fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        color = if (rule.enabled) colors.onSurface else colors.onSurfaceVariant,
+                    )
+                }
+                Icon(AppIcons.Edit, null, modifier = Modifier.size(16.dp), tint = colors.onSurfaceVariant)
             }
             Switch(
                 checked = rule.enabled,
                 onCheckedChange = onToggle,
+                colors = vpnSwitchColors(),
                 modifier = Modifier.semantics { contentDescription = "启用 ${rule.domain} 规则" },
             )
         }
@@ -399,19 +424,20 @@ private fun PerAppRoutingTab(onBack: (() -> Unit)?, openWebsites: () -> Unit) {
                 onlySelected = false
                 listState.requestScrollToItem(0)
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                when {
-                    choosingOnly -> "选择一个可用应用后自动保存。当前仍使用「${appModes.first { it.first == settings.perAppMode }.second}」。"
-                    lacksSelection -> "没有可用的已选应用，请重新选择或切换到「全部应用」。"
-                    mode == "bypass" -> "已选的 ${selected.size} 个应用绕过 VPN，其他应用交给 VPN。"
-                    mode == "only" -> "仅接管已选的 ${selected.size} 个应用，其他应用直接联网。"
-                    else -> "除 SuperVPN 自身外，所有应用都交给 VPN。实际流量去向由出站模式和规则决定。"
-                },
-                fontSize = 13.sp, lineHeight = 19.sp,
-                color = if (lacksSelection && !choosingOnly) LocalSuperVpnColors.current.warning
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (mode != "all") {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    when {
+                        choosingOnly -> "选择一个可用应用后自动保存。当前仍使用「${appModes.first { it.first == settings.perAppMode }.second}」。"
+                        lacksSelection -> "没有可用的已选应用，请重新选择或切换到「全部应用」。"
+                        mode == "bypass" -> "已选的 ${selected.size} 个应用绕过 VPN，其他应用交给 VPN。"
+                        else -> "仅接管已选的 ${selected.size} 个应用，其他应用直接联网。"
+                    },
+                    fontSize = 13.sp, lineHeight = 19.sp,
+                    color = if (lacksSelection && !choosingOnly) LocalSuperVpnColors.current.warning
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         },
         filters = {
             if (mode != "all") ToolSearch(query, "搜索应用名称或包名") {
@@ -445,7 +471,9 @@ private fun PerAppRoutingTab(onBack: (() -> Unit)?, openWebsites: () -> Unit) {
             }
         },
     ) {
-        if (mode != "all") {
+        if (mode == "all") {
+            item { AllAppsSummary(openWebsites) }
+        } else {
             when {
                 loading -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 failed -> item {
@@ -507,14 +535,46 @@ private fun PerAppRoutingTab(onBack: (() -> Unit)?, openWebsites: () -> Unit) {
 }
 
 @Composable
+private fun AllAppsSummary(openWebsites: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    OutlinedCardBox(contentPadding = 0) {
+        Row(
+            Modifier.fillMaxWidth().padding(SectionGap),
+            horizontalArrangement = Arrangement.spacedBy(SectionGap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ToolIcon(AppIcons.Apps)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("接管范围", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "除 SuperVPN 自身外，所有应用都交给 VPN。实际流量去向由出站模式和规则决定。",
+                    fontSize = 13.sp, lineHeight = 19.sp, color = colors.onSurfaceVariant,
+                )
+            }
+        }
+        HorizontalDivider(Modifier.padding(horizontal = SectionGap), color = LocalSuperVpnColors.current.divider)
+        ToolMenuRow(
+            icon = AppIcons.Globe, title = "网站分流",
+            subtitle = websiteRoutingSummary(),
+            showDivider = false, onClick = openWebsites,
+        )
+    }
+}
+
+@Composable
 private fun AppChoice(app: InstalledAppItem, checked: Boolean, onChange: (Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
     val tint by animateColorAsState(
         if (checked) colors.primaryContainer else colors.surface, tween(160), label = "应用选中底色",
     )
     OutlinedCardBox(
-        modifier = Modifier.clip(RoundedCornerShape(CardRadius))
-            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange),
+        modifier = Modifier.pressFeedback(interaction, 0.985f).clip(RoundedCornerShape(CardRadius))
+            .toggleable(
+                value = checked, role = Role.Checkbox, onValueChange = onChange,
+                interactionSource = interaction, indication = LocalIndication.current,
+            ),
+        borderColor = if (checked) colors.primary else colors.outline,
         containerColor = tint, contentPadding = 0,
     ) {
         Row(

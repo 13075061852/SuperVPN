@@ -1,7 +1,7 @@
 package app.supervpn.android.data
 
 private data class Endpoint(val protocol: String, val host: String, val port: Int)
-private fun Node.connectionKey() = outbound.toString() to insecureRequested
+private fun Node.connectionKey() = encodedOutbound to insecureRequested
 private fun Node.endpoint() = Endpoint(protocol.lowercase(), host.lowercase(), port)
 
 /** Refresh only one source. Prefer exact identities, then names, then an unambiguous endpoint. */
@@ -12,6 +12,7 @@ fun AppData.refreshSource(source: Subscription, incoming: List<Node>): AppData {
     val matches = mutableMapOf<Int, Node>()
 
     fun <K> matchUnique(key: (Node) -> K) {
+        if (remaining.isEmpty() || matches.size == incoming.size) return
         val candidates = remaining.values.groupBy(key)
         val pending = incoming.indices.filterNot { it in matches }.groupBy { key(incoming[it]) }
         for ((identity, indices) in pending) {
@@ -56,7 +57,7 @@ fun AppData.uniqueManualNodes(incoming: List<Node>): List<Node> {
 }
 
 fun Node.hasSameConnection(other: Node?): Boolean = id == other?.id &&
-    insecureRequested == other.insecureRequested && outbound.toString() == other.outbound.toString()
+    insecureRequested == other.insecureRequested && encodedOutbound == other.encodedOutbound
 
 fun AppData.withoutNode(id: String): AppData {
     val target = nodes.firstOrNull { it.id == id } ?: return this

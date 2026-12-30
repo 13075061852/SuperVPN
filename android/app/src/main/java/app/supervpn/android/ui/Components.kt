@@ -4,7 +4,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.semantics.Role
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,9 +42,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,6 +59,24 @@ import androidx.compose.ui.unit.sp
 
 val CardRadius = 10.dp
 val SectionGap = 12.dp
+
+internal fun Modifier.connectionBackdrop(endColor: Color = Color(0xFF8C4CEE)): Modifier = this
+    .background(Brush.linearGradient(listOf(Color(0xFF4C1C9F), Color(0xFF6B2CCE), endColor)))
+    .clipToBounds()
+    .drawWithCache {
+        // Thin contour lines are decorative and unrelated to the real traffic plot.
+        val path = Path()
+        val w = size.width
+        val h = size.height
+        repeat(17) { index ->
+            val t = index / 16f
+            path.moveTo(-0.1f * w, (0.8f + t * 0.53f) * h)
+            path.cubicTo(0.38f * w, (1.46f - 0.19f * t) * h,
+                (0.53f + 0.16f * t) * w, (-0.32f + t * 0.81f) * h, 1.14f * w, (0.21f + t * 0.47f) * h)
+        }
+        val style = Stroke(width = 0.85.dp.toPx())
+        onDrawBehind { drawPath(path, Color.White.copy(alpha = 0.115f), style = style) }
+    }
 
 /** Keep the boundary in the same place when the first row moves under the toolbar. */
 @Composable
@@ -102,6 +129,7 @@ fun BadgePill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PageTopBar(
     title: String,
@@ -129,15 +157,20 @@ fun PageTopBar(
                     )
                 }
             }
-            Text(
-                title,
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (badge != null) {
-                BadgePill(badge)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    title, modifier = Modifier.align(Alignment.CenterVertically),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (badge != null) {
+                    Box(Modifier.align(Alignment.CenterVertically)) { BadgePill(badge) }
+                }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -147,41 +180,38 @@ fun PageTopBar(
 }
 
 @Composable
+internal fun ToolIcon(icon: ImageVector) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.size(36.dp).background(colors.primaryContainer, RoundedCornerShape(CardRadius)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, null, tint = colors.primary, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
 fun ToolMenuRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
-    badge: String? = null,
     showDivider: Boolean = true,
     onClick: () -> Unit,
 ) {
     val ext = LocalSuperVpnColors.current
-    Column(modifier = Modifier.fillMaxWidth().clickable { onClick() }) {
+    Column(modifier = Modifier.fillMaxWidth().pressClickable(pressedScale = 0.985f, onClick = onClick)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f), RoundedCornerShape(CardRadius)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(19.dp),
-                )
-            }
-            Spacer(Modifier.width(12.dp))
+            ToolIcon(icon)
+            Spacer(Modifier.width(SectionGap))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     title,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(Modifier.height(2.dp))
@@ -194,10 +224,6 @@ fun ToolMenuRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (badge != null) {
-                Spacer(Modifier.width(8.dp))
-                BadgePill(badge)
-            }
             Spacer(Modifier.width(6.dp))
             Icon(
                 AppIcons.ChevronRight,
@@ -208,13 +234,22 @@ fun ToolMenuRow(
         }
         if (showDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = 62.dp, end = 12.dp),
+                modifier = Modifier.padding(start = 60.dp, end = 12.dp),
                 thickness = 0.8.dp,
                 color = ext.divider,
             )
         }
     }
 }
+
+@Composable
+internal fun vpnSwitchColors() = SwitchDefaults.colors(
+    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+    checkedTrackColor = MaterialTheme.colorScheme.primary,
+    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    uncheckedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+)
 
 @Composable
 fun SettingToggleRow(
@@ -224,9 +259,13 @@ fun SettingToggleRow(
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier.fillMaxWidth()
-            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .toggleable(
+                checked, interactionSource = interaction, indication = LocalIndication.current,
+                enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange,
+            )
             .heightIn(min = 52.dp).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -239,13 +278,11 @@ fun SettingToggleRow(
             }
         }
         Switch(
+            modifier = Modifier.pressFeedback(interaction, 0.93f),
             checked = checked,
             onCheckedChange = null,
             enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                checkedTrackColor = MaterialTheme.colorScheme.primary,
-            ),
+            colors = vpnSwitchColors(),
         )
     }
 }

@@ -60,7 +60,7 @@ object ConfigBuilder {
     }
 
     internal fun proxyOutbound(node: Node, settings: Settings): JSONObject {
-        val outbound = JSONObject(node.outbound.toString())
+        val outbound = JSONObject(node.encodedOutbound)
         outbound.put("tag", "proxy")
         outbound.optJSONObject("tls")?.let { tls ->
             if (node.insecureRequested && settings.allowInsecureNodes) tls.put("insecure", true)

@@ -11,12 +11,15 @@ import java.util.UUID
  * Supports VLESS, Trojan, Shadowsocks (ss), Hysteria2, AnyTLS, SOCKS5 and HTTP(S).
  */
 object ClashParser {
+    private val proxySection = Regex("^\\s*proxies\\s*:", RegexOption.MULTILINE)
+    private val protocolLabel = Regex("^[a-z0-9-]{1,24}$")
+    private val invalidHostChar = Regex("[\\s/@?#]")
     private val unsupportedExtensions = setOf(
         "plugin", "http-opts", "h2-opts", "ech-opts", "smux", "dialer-proxy", "packet-encoding"
     )
 
     fun isClashYaml(body: String): Boolean =
-        Regex("^\\s*proxies\\s*:", RegexOption.MULTILINE).containsMatchIn(body)
+        proxySection.containsMatchIn(body)
 
     /** The secondary response can contain unsupported proxies. Read only the plan labels. */
     internal fun metadata(body: String): SubscriptionUsage? {
@@ -43,7 +46,7 @@ object ClashParser {
                 continue
             }
             val type = (entry["type"] as? String)?.lowercase()?.trim().orEmpty()
-            val protocol = if (type.matches(Regex("^[a-z0-9-]{1,24}$"))) type.uppercase() else "CLASH"
+            val protocol = if (type.matches(protocolLabel)) type.uppercase() else "CLASH"
             try {
                 nodes += convertProxy(entry)
             } catch (e: Exception) {
@@ -72,7 +75,7 @@ object ClashParser {
 
         val rawHost = scalar(proxy["server"])
         val port = scalar(proxy["port"]).toIntOrNull() ?: 0
-        if (rawHost.isEmpty() || Regex("[\\s/@?#]").containsMatchIn(rawHost) || port !in 1..65535) {
+        if (rawHost.isEmpty() || invalidHostChar.containsMatchIn(rawHost) || port !in 1..65535) {
             throw LinkParseException("Clash 节点地址或端口无效")
         }
         val host = rawHost.trim('[', ']')

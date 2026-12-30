@@ -1,12 +1,14 @@
 package app.supervpn.android.ui
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,8 +18,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,6 +38,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -50,18 +56,33 @@ fun SettingsLogsScreen(
     onBack: (() -> Unit)? = null,
 ) {
     var tab by rememberSaveable(initialTab) { mutableStateOf(initialTab) }
-    AnimatedContent(
+    val settingsList = rememberLazyListState()
+    PageTransition(
         targetState = tab,
-        transitionSpec = { fadeIn(tween(175)).togetherWith(fadeOut(tween(100))) },
+        forward = { _, to -> to == "logs" },
         label = "设置与日志",
     ) { current ->
-        if (current == "settings") SettingsTab(onBack) { tab = "logs" }
+        if (current == "settings") SettingsTab(settingsList, onBack) { tab = "logs" }
         else LogsTab(onBack) { tab = "settings" }
     }
 }
 
 @Composable
-private fun SettingsTab(onBack: (() -> Unit)?, openLogs: () -> Unit) {
+private fun SettingsHeading(icon: ImageVector, title: String) {
+    val colors = MaterialTheme.colorScheme
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(
+            Modifier.size(28.dp).background(colors.primaryContainer, RoundedCornerShape(CardRadius)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, Modifier.size(18.dp), tint = colors.primary)
+        }
+        Text(title, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+private fun SettingsTab(listState: LazyListState, onBack: (() -> Unit)?, openLogs: () -> Unit) {
     val settings = Runtime.data.settings
     val colors = MaterialTheme.colorScheme
     var confirmInsecure by remember { mutableStateOf(false) }
@@ -71,7 +92,6 @@ private fun SettingsTab(onBack: (() -> Unit)?, openLogs: () -> Unit) {
                 IconButton(onClick = openLogs) { Icon(AppIcons.Terminal, "运行日志") }
             })
         }
-        val listState = rememberLazyListState()
         ScrollDivider(listState.canScrollBackward)
         LazyColumn(
             state = listState,
@@ -81,8 +101,8 @@ private fun SettingsTab(onBack: (() -> Unit)?, openLogs: () -> Unit) {
         ) {
             item {
                 OutlinedCardBox {
-                    Text("默认路由", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
+                    SettingsHeading(AppIcons.Routing, "默认路由")
+                    Spacer(Modifier.height(8.dp))
                     Text("规则模式未匹配到网站时采用的出站方式", fontSize = 13.sp, color = colors.onSurfaceVariant)
                     Spacer(Modifier.height(10.dp))
                     ToolChoices(listOf("proxy" to "走代理", "direct" to "直连"), settings.defaultAction) {
@@ -92,7 +112,7 @@ private fun SettingsTab(onBack: (() -> Unit)?, openLogs: () -> Unit) {
             }
             item {
                 OutlinedCardBox {
-                    Text("连接选项", style = MaterialTheme.typography.titleMedium)
+                    SettingsHeading(AppIcons.Tools, "连接选项")
                     Spacer(Modifier.height(6.dp))
                     SettingToggleRow(
                         title = "局域网直连",
@@ -118,7 +138,7 @@ private fun SettingsTab(onBack: (() -> Unit)?, openLogs: () -> Unit) {
             }
             item {
                 OutlinedCardBox {
-                    Text("证书与存储", style = MaterialTheme.typography.titleMedium)
+                    SettingsHeading(AppIcons.Shield, "证书与存储")
                     Spacer(Modifier.height(6.dp))
                     SettingToggleRow(
                         title = "允许节点跳过证书验证",
@@ -126,13 +146,13 @@ private fun SettingsTab(onBack: (() -> Unit)?, openLogs: () -> Unit) {
                         checked = settings.allowInsecureNodes,
                         onCheckedChange = { if (it) confirmInsecure = true else Runtime.setAllowInsecureNodes(false) },
                     )
-                    Spacer(Modifier.height(10.dp))
-                    HorizontalDivider(color = LocalSuperVpnColors.current.divider)
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                            .background(colors.surfaceVariant, RoundedCornerShape(CardRadius))
+                            .padding(10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(AppIcons.Shield, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                        Icon(AppIcons.Info, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                         Text(
                             "节点和订阅使用 Android Keystore 加密保存。与电脑端独立存储。",
                             fontSize = 12.sp, color = colors.onSurfaceVariant, lineHeight = 18.sp,
@@ -166,6 +186,7 @@ private val logFilters = listOf(
     "all" to "全部", "issues" to "异常", "warn" to "警告", "error" to "错误", "info" to "信息",
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LogsTab(onBack: (() -> Unit)?, openSettings: () -> Unit) {
     val clipboard = LocalClipboardManager.current
@@ -207,33 +228,51 @@ private fun LogsTab(onBack: (() -> Unit)?, openSettings: () -> Unit) {
             }
         },
         status = {
-            Row(
+            val paused = frozen != null
+            val statusTint by animateColorAsState(
+                if (paused) LocalSuperVpnColors.current.warning else MaterialTheme.colorScheme.primary,
+                tween(160), label = "日志刷新状态",
+            )
+            FlowRow(
                 Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    if (frozen == null) "显示 ${entries.size} / ${logs.size}" else "已暂停 · ${entries.size} 条",
-                    modifier = Modifier.weight(1f),
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                TextButton(
-                    onClick = { frozen = if (frozen == null) logs else null },
-                    contentPadding = PaddingValues(horizontal = 6.dp),
+                Row(
+                    Modifier.align(Alignment.CenterVertically),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(if (frozen == null) "暂停刷新" else "继续刷新", fontSize = 13.sp)
+                    Box(Modifier.size(7.dp).background(statusTint, CircleShape))
+                    Text(
+                        if (paused) "已暂停 · ${entries.size} 条" else "显示 ${entries.size} / ${logs.size}",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                TextButton(
-                    onClick = {
-                        val text = entries.asReversed().joinToString("\n") {
-                            "[${it.formattedTime()}] [${it.level.uppercase()}] ${it.message}"
+                Row(Modifier.align(Alignment.CenterVertically)) {
+                    TextButton(
+                        onClick = { frozen = if (frozen == null) logs else null },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) {
+                        Crossfade(paused, animationSpec = tween(140), label = "切换日志刷新") {
+                            Text(if (it) "继续刷新" else "暂停刷新", fontSize = 13.sp)
                         }
-                        clipboard.setText(AnnotatedString(text))
-                        copied = true
-                    },
-                    enabled = entries.isNotEmpty(),
-                    contentPadding = PaddingValues(horizontal = 6.dp),
-                ) {
-                    Text(if (copied) "已复制" else "复制所示", fontSize = 13.sp)
+                    }
+                    TextButton(
+                        onClick = {
+                            val text = entries.asReversed().joinToString("\n") {
+                                "[${it.formattedTime()}] [${it.level.uppercase()}] ${it.message}"
+                            }
+                            clipboard.setText(AnnotatedString(text))
+                            copied = true
+                        },
+                        enabled = entries.isNotEmpty(),
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) {
+                        Crossfade(copied, animationSpec = tween(150), label = "复制日志反馈") {
+                            Icon(if (it) AppIcons.Check else AppIcons.Copy, null, Modifier.size(16.dp))
+                        }
+                        Text(if (copied) "已复制" else "复制所示", Modifier.padding(start = 4.dp), fontSize = 13.sp)
+                    }
                 }
             }
         },
@@ -277,22 +316,23 @@ private fun LogRow(entry: LogEntry) {
         "warn" -> Triple("警告", ext.warningContainer, ext.warning)
         else -> Triple("信息", colors.surfaceVariant, colors.onSurfaceVariant)
     }
-    OutlinedCardBox(contentPadding = 10) {
+    OutlinedCardBox(contentPadding = 0) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            Modifier.fillMaxWidth().padding(horizontal = SectionGap, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BadgePill(label, background = bg, contentColor = fg)
-            Text(
-                entry.formattedTime(), fontSize = 12.sp, fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Medium, color = colors.onSurfaceVariant,
-            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    entry.message, fontSize = 13.sp, lineHeight = 19.sp,
+                    color = if (entry.level == "error") ext.danger else colors.onSurface,
+                )
+                Text(
+                    entry.formattedTime(), fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium, color = colors.onSurfaceVariant,
+                )
+            }
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            entry.message, fontSize = 13.sp, fontFamily = FontFamily.Monospace, lineHeight = 19.sp,
-            color = if (entry.level == "error") ext.danger else colors.onSurface,
-        )
     }
 }

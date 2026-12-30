@@ -18,6 +18,7 @@ proxy-recovery.json
 android/.gradle/
 android/build/
 android/app/build/
+android/native/target/
 android/app/libs/libbox.aar
 android/local.properties
 android/keystore.properties

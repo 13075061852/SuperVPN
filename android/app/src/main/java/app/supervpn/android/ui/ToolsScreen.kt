@@ -1,14 +1,7 @@
 package app.supervpn.android.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,14 +19,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,8 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,18 +56,15 @@ enum class ToolDestination {
 @Composable
 fun ToolsScreen(
     destination: ToolDestination,
+    active: Boolean = true,
     onNavigate: (ToolDestination) -> Unit,
 ) {
     val back = { onNavigate(ToolDestination.Menu) }
-    BackHandler(enabled = destination != ToolDestination.Menu, onBack = back)
+    BackHandler(enabled = active && destination != ToolDestination.Menu, onBack = back)
     val menuState = rememberLazyListState()
-    AnimatedContent(
+    PageTransition(
         targetState = destination,
-        transitionSpec = {
-            val direction = if (targetState == ToolDestination.Menu) -1 else 1
-            (fadeIn(tween(175)) + slideInHorizontally(tween(220)) { direction * it / 18 })
-                .togetherWith(fadeOut(tween(110)))
-        },
+        forward = { _, to -> to != ToolDestination.Menu },
         label = "工具页切换",
     ) { screen ->
         when (screen) {
@@ -90,7 +78,14 @@ fun ToolsScreen(
     }
 }
 
-private val themeOptions = listOf("system" to "跟随系统", "dark" to "深色模式", "light" to "浅色模式")
+private val themeOptions = listOf("system" to "跟随系统", "light" to "浅色模式", "dark" to "深色模式")
+
+@Composable
+internal fun websiteRoutingSummary(): String {
+    val rules = Runtime.data.websiteRules
+    val enabled = remember(rules) { rules.count { it.enabled } }
+    return if (Runtime.effectiveMode == "rule") "已启用 $enabled 条规则" else "网站分流仅在规则模式下生效"
+}
 
 @Composable
 private fun ToolsMenuContent(
@@ -99,11 +94,10 @@ private fun ToolsMenuContent(
 ) {
     val data = Runtime.data
     val settings = data.settings
-    var showThemeDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
 
     val accessLabel = when (settings.perAppMode) {
-        "bypass" -> "绕过 ${settings.perAppPackages.size} 个应用"
+        "bypass" -> if (settings.perAppPackages.isEmpty()) "接管全部应用" else "绕过 ${settings.perAppPackages.size} 个应用"
         "only" -> if (settings.perAppPackages.isEmpty()) "请先选择应用" else "仅接管 ${settings.perAppPackages.size} 个应用"
         else -> "接管全部应用"
     }
@@ -130,46 +124,47 @@ private fun ToolsMenuContent(
                     Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(SectionGap),
                 ) {
-                    DiagnosticTile(AppIcons.Gauge, "网络测速", speedSubtitle, Modifier.weight(1f)) {
+                    DiagnosticTile(AppIcons.Gauge, "网络测速", speedSubtitle, Modifier.weight(1f), featured = true) {
                         onNavigate(ToolDestination.SpeedTest)
                     }
-                    DiagnosticTile(AppIcons.Terminal, "运行日志", logSubtitle, Modifier.weight(1f)) {
+                    DiagnosticTile(AppIcons.Terminal, "运行日志", logSubtitle, Modifier.weight(1f), warning = errors > 0) {
                         onNavigate(ToolDestination.Logs)
                     }
                 }
             }
             item {
-                ToolGroup("流量分配") {
+                ToolGroup("分流与网络") {
                     ToolMenuRow(
                         icon = AppIcons.Globe,
                         title = "网站分流",
-                        subtitle = "在规则模式下按域名分流",
-                        badge = "已启用 ${data.websiteRules.count { it.enabled }}",
+                        subtitle = websiteRoutingSummary(),
                         onClick = { onNavigate(ToolDestination.WebsiteRules) },
                     )
                     ToolMenuRow(
                         icon = AppIcons.Apps,
                         title = "应用分流",
                         subtitle = accessLabel,
-                        showDivider = false,
                         onClick = { onNavigate(ToolDestination.AccessControl) },
+                    )
+                    ToolMenuRow(
+                        icon = AppIcons.Settings,
+                        title = "网络设置",
+                        subtitle = "默认$route · IPv6 ${if (settings.ipv6Enabled) "已开启" else "已关闭"}",
+                        showDivider = false,
+                        onClick = { onNavigate(ToolDestination.NetworkSettings) },
                     )
                 }
             }
             item {
                 ToolGroup("偏好设置") {
-                    ToolMenuRow(
-                        icon = AppIcons.Settings,
-                        title = "网络设置",
-                        subtitle = "默认$route · IPv6 ${if (settings.ipv6Enabled) "已开启" else "已关闭"}",
-                        onClick = { onNavigate(ToolDestination.NetworkSettings) },
-                    )
-                    ToolMenuRow(
-                        icon = AppIcons.Palette,
-                        title = "主题外观",
-                        subtitle = themeOptions.firstOrNull { it.first == settings.themeMode }?.second ?: "跟随系统",
-                        onClick = { showThemeDialog = true },
-                    )
+                    Column(Modifier.padding(SectionGap), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SectionGap)) {
+                            ToolIcon(AppIcons.Palette)
+                            Text("主题外观", style = MaterialTheme.typography.titleMedium)
+                        }
+                        ToolChoices(themeOptions, settings.themeMode) { Runtime.setThemeMode(it) }
+                    }
+                    HorizontalDivider(Modifier.padding(horizontal = SectionGap), color = LocalSuperVpnColors.current.divider)
                     ToolMenuRow(
                         icon = AppIcons.Info,
                         title = "关于 SuperVPN",
@@ -180,37 +175,6 @@ private fun ToolsMenuContent(
                 }
             }
         }
-    }
-
-    if (showThemeDialog) {
-        AlertDialog(
-            onDismissRequest = { showThemeDialog = false },
-            shape = RoundedCornerShape(CardRadius),
-            title = { Text("主题外观", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
-                    themeOptions.forEach { (mode, label) ->
-                        val selected = settings.themeMode == mode
-                        Row(
-                            modifier = Modifier.fillMaxWidth()
-                                .selectable(selected = selected, role = Role.RadioButton) {
-                                    Runtime.setThemeMode(mode)
-                                    showThemeDialog = false
-                                }
-                                .padding(vertical = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(selected = selected, onClick = null)
-                            Text(label, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showThemeDialog = false }) { Text("关闭") }
-            },
-        )
     }
 
     if (showAboutDialog) {
@@ -238,29 +202,40 @@ private fun DiagnosticTile(
     title: String,
     subtitle: String,
     modifier: Modifier,
+    featured: Boolean = false,
+    warning: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    OutlinedCardBox(
-        modifier = modifier.fillMaxHeight().clip(RoundedCornerShape(CardRadius))
-            .clickable(role = Role.Button, onClick = onClick),
-        contentPadding = 12,
+    val shape = RoundedCornerShape(CardRadius)
+    val foreground = if (featured) Color.White else colors.onSurface
+    val secondary = when {
+        featured -> Color(0xFFF0E9FF)
+        warning -> LocalSuperVpnColors.current.warning
+        else -> colors.onSurfaceVariant
+    }
+    val background = if (featured) Modifier.connectionBackdrop() else Modifier.background(colors.surface)
+    Column(
+        modifier.fillMaxHeight().clip(shape).pressClickable(onClick = onClick)
+            .clip(shape).then(background).padding(SectionGap),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            Modifier.fillMaxWidth().padding(bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Box(
-                Modifier.size(34.dp).background(colors.primaryContainer, RoundedCornerShape(CardRadius)),
+                Modifier.size(36.dp).background(
+                    if (featured) Color.White.copy(alpha = 0.18f) else colors.primaryContainer, shape,
+                ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                Icon(icon, null, tint = if (featured) Color.White else colors.primary, modifier = Modifier.size(22.dp))
             }
-            Icon(AppIcons.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            Icon(AppIcons.ChevronRight, null, tint = if (featured) Color.White else colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
         }
-        Text(title, style = MaterialTheme.typography.titleMedium)
-        Text(subtitle, fontSize = 12.sp, lineHeight = 17.sp, color = colors.onSurfaceVariant)
+        Text(title, style = MaterialTheme.typography.titleMedium, color = foreground)
+        Text(subtitle, fontSize = 12.sp, lineHeight = 17.sp, color = secondary, modifier = Modifier.padding(top = 3.dp))
     }
 }
 
@@ -268,7 +243,7 @@ private fun DiagnosticTile(
 private fun ToolGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.padding(start = 2.dp),
         )
         OutlinedCardBox(contentPadding = 0, content = content)
