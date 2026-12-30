@@ -1,4 +1,4 @@
-const { randomUUID } = require('node:crypto');
+const randomUUID = () => globalThis.crypto.randomUUID();
 function setProgramRule(state, payload) {
   const process = payload?.process;
   if (typeof process !== 'string' || process.length > 260 || !/^[^\\/:*?"<>|\x00-\x1f]+\.exe$/i.test(process)) throw new Error('程序名称无效');

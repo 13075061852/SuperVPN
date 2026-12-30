@@ -87,9 +87,12 @@ test('dashboard shows a reconnect notice only for an actually connected session 
   data.reconnectRequired = false; assert.equal(render().includes('reconnect-notice'), false);
   data.reconnectRequired = true; data.session.connected = false; assert.equal(render().includes('reconnect-notice'), false);
 });
-test('desktop exposes only the boolean and snapshots the exact successfully started config', async () => {
+test('desktop snapshots the effective config on readiness and keeps its digest private', async () => {
   const main = await fs.readFile('electron/main.cjs', 'utf8');
-  assert.ok(main.includes('reconnectRequired: reconnectTracker.required(state, session.connected)'));
-  assert.match(main, /async function stop\(\) \{\s*reconnectTracker.stopped\(\)/);
-  assert.match(main, /if \(state.mode === 'system'\) await applyProxy\(\);[\s\S]*?reconnectTracker.started\(config\);\s*session = \{ connected: true/);
+  const view = main.slice(main.indexOf('function view()'), main.indexOf('function broadcast()'));
+  assert.ok(view.includes('reconnectRequired: reconnectTracker.needsRestart'));
+  assert.doesNotMatch(view, /fingerprint|controllerSecret|createConfig/);
+  assert.match(main, /onStopped\(\) \{\s*reconnectTracker.stopped\(\)/);
+  assert.match(main, /onReady\(config, activeNode\) \{\s*reconnectTracker.started\(config\);\s*session = \{ connected: true/);
+  assert.ok(main.indexOf('await startupReady;') < main.indexOf('return handle(method, payload);'));
 });

@@ -15,7 +15,7 @@ export default function ProgramRouting({ data, busy, onAction, embedded = false 
   }
   useEffect(() => { scan(); }, [supported]);
   const { rows, counts } = programView({ programs: result?.programs || [], rules: data.rules, query, filter });
-  const editHint = locked && !busy ? '下次正常启动后支持连接中编辑' : '同名 exe 共用规则，修改后下次连接生效';
+  const editHint = locked && !busy ? '下次正常启动后支持连接中编辑' : data.session.connected && data.connection?.canReconnect && data.settings.autoReconnect !== false ? '同名 exe 共用规则，修改后自动重连' : '同名 exe 共用规则，修改后下次连接生效';
   return <div className="program-routing">
     {!embedded && <header className="page-header"><h1>分流控制</h1></header>}
     {!supported && <p className="routing-notice">{data.environment.desktop ? '程序自动识别将在正常退出并重新启动后可用。' : '系统程序识别仅在 Windows 桌面端可用。'}</p>}

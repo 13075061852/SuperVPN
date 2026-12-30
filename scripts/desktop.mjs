@@ -1,20 +1,25 @@
-import { spawn } from 'node:child_process';
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
+import { createServer } from 'vite';
+import { runCargo, rustToolchain } from './rust.mjs';
+
+// Own the development origin. Never expose native commands to another server
+// which happened to bind our port first.
 let vite;
-async function ready() {
-  try { const response = await fetch('http://127.0.0.1:5188/__supervpn_dev', { signal: AbortSignal.timeout(500) }); return (await response.json()).project === 'SuperVPN'; } catch { return false; }
+try {
+  const tools = rustToolchain();
+  const args = ['run', '--locked', '--manifest-path', 'src-tauri/Cargo.toml', '--no-default-features'];
+  // Run the same Vite + WebView2 entry with a temporary profile for the
+  // startup smoke test. The QA feature blocks real connection operations.
+  if (process.env.SUPERVPN_QA_BENCH === '1') args.push('--features', 'qa');
+  vite = await createServer({ server: { host: '127.0.0.1', port: 5188, strictPort: true } });
+  await vite.listen();
+  if (tools.portable) console.log('已找到项目本地 Rust 工具链。');
+  console.log('SuperVPN Dev 正在启动，首次编译可能需要几分钟。前端支持热更新。');
+  // Keep the development origin bound until the application is done.
+  process.on('SIGINT', () => console.log('请从托盘退出开发版，等待代理恢复。'));
+  process.exitCode = await runCargo(tools, args);
+} catch (error) {
+  console.error('SuperVPN Dev 启动失败。' + error.message);
+  process.exitCode = 1;
+} finally {
+  await vite?.close();
 }
-if (!(await ready())) {
-  vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1'], { stdio: 'inherit' });
-  for (let i = 0; i < 80 && !(await ready()); i++) {
-    if (vite.exitCode !== null) throw new Error('开发服务器启动失败，请检查 5188 端口');
-    await new Promise(r => setTimeout(r, 200));
-  }
-  if (!(await ready())) { vite.kill(); throw new Error('开发服务器启动超时'); }
-}
-console.log('SuperVPN Dev：独立开发配置；界面热更新，后台更新请手动退出后重开，勿中断承载网络的连接。');
-const desktop = spawn(require('electron'), ['.'], { stdio: 'inherit' });
-desktop.once('error', e => { console.error(e.message); vite?.kill(); process.exitCode = 1; });
-// Keep an owned Vite alive across Electron's graceful main-process relaunch.
-process.on('SIGINT', () => { desktop.kill(); vite?.kill(); process.exit(); });

@@ -7,6 +7,8 @@ resources/core/*
 *.log
 .env*
 output/
+src-tauri/target/
+src-tauri/gen/
 .pi/
 state.bin
 proxy-recovery.json

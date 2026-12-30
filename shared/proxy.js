@@ -1,6 +1,7 @@
 import { websiteRuleList } from './website-rules.js';
+import { decodeBase64 } from './text.js';
 const decode = (s) => { try { return decodeURIComponent(s); } catch { throw new Error('链接包含无效的编码'); } };
-const unbase64 = (s) => { try { return new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))); } catch { throw new Error('无效的 Base64 认证信息'); } };
+const unbase64 = (s) => { try { return decodeBase64(s); } catch { throw new Error('无效的 Base64 认证信息'); } };
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const processPathRegex = (processName) => `(?i)(?:^|[\\\\/])${escapeRegex(processName)}$`;
 

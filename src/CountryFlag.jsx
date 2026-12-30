@@ -2,7 +2,7 @@ import React from 'react';
 import { Globe } from 'lucide-react';
 
 // Bundled SVGs, not emoji or remote image requests. See /licenses/flag-icons.txt.
-const flags = import.meta.glob('../node_modules/flag-icons/flags/4x3/*.svg', { eager: true, query: '?url', import: 'default' });
+const flags = import.meta.glob('../node_modules/flag-icons/flags/4x3/*.svg', { eager: true, query: '?url&no-inline', import: 'default' });
 export function countryFlagUrl(code) {
   if (typeof code !== 'string' || !/^[a-z]{2}$/i.test(code)) return null;
   return flags[`../node_modules/flag-icons/flags/4x3/${code.toLowerCase()}.svg`] || null;

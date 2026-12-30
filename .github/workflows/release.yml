@@ -11,6 +11,9 @@ concurrency:
 jobs:
   release:
     runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+      CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,24 +29,42 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Use a stable semantic version' }
           "version=$version" >> $env:GITHUB_OUTPUT
-          gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v$version" --silent 2>$null
-          if ($LASTEXITCODE -eq 0) { "publish=false" >> $env:GITHUB_OUTPUT } else { "publish=true" >> $env:GITHUB_OUTPUT }
+          $url = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/v$version"
+          $status = (Invoke-WebRequest -Uri $url -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -SkipHttpErrorCheck).StatusCode
+          if ($status -eq 200) { "publish=false" >> $env:GITHUB_OUTPUT }
+          elseif ($status -eq 404) { "publish=true" >> $env:GITHUB_OUTPUT }
+          else { throw 'Unable to verify the existing release' }
           exit 0
       - name: Install dependencies
         if: steps.version.outputs.publish == 'true'
         run: npm ci
-      - name: Install Electron runtime explicitly
+      - name: Set up stable Rust and the Windows MSVC target
         if: steps.version.outputs.publish == 'true'
-        run: node node_modules/electron/install.js
+        run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --no-self-update
+      - uses: actions/cache@v4
+        if: steps.version.outputs.publish == 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: windows-msvc-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}
       - name: Download and verify the pinned core
         if: steps.version.outputs.publish == 'true'
         run: npm run core:download
       - name: Regenerate native icons
         if: steps.version.outputs.publish == 'true'
         run: npm run icons:build
-      - name: Test
+      - name: Test JavaScript and native release checks
         if: steps.version.outputs.publish == 'true'
         run: npm test
+      - name: Build frontend for embedded Tauri tests
+        if: steps.version.outputs.publish == 'true'
+        run: npm run build
+      - name: Test native desktop backend
+        if: steps.version.outputs.publish == 'true'
+        run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml --features qa
       - name: Build interactive Windows installer
         if: steps.version.outputs.publish == 'true'
         run: npm run dist:ci

@@ -9,7 +9,7 @@ export default function WebsiteRouting({ data, busy, onAction }) {
   const locked = busy || legacyConnected || !supported;
   const rules = data.websiteRules || [];
   const activeRules = rules.filter(rule => rule.enabled !== false);
-  const hint = !supported || legacyConnected ? '网站规则接口下次正常启动后可用' : '域名及其子域名；保存后下次连接生效';
+  const hint = !supported || legacyConnected ? '网站规则接口下次正常启动后可用' : data.session.connected && data.connection?.canReconnect && data.settings.autoReconnect !== false ? '域名及其子域名，修改后自动重连' : '域名及其子域名，保存后下次连接生效';
   async function add(event) {
     event.preventDefault(); if (locked) return;
     try {

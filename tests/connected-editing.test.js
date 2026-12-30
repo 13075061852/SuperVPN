@@ -15,7 +15,7 @@ import * as sourceEdits from '../shared/source-edits.js';
 import * as subscriptionApi from '../shared/subscription.js';
 import * as websiteRules from '../shared/website-rules.js';
 const { setProgramRule } = createRequire(import.meta.url)('../desktop/program-rules.cjs');
-const { createReconnectTracker } = createRequire(import.meta.url)('../desktop/reconnect-required.cjs');
+const { createReconnectTracker, sameLine } = createRequire(import.meta.url)('../desktop/reconnect-required.cjs');
 const main = await fs.readFile('electron/main.cjs', 'utf8');
 const handleSource = main.slice(main.indexOf('async function handle('), main.indexOf('function createWindow('));
 const importSource = main.slice(main.indexOf('async function importSubscription('), main.indexOf('async function handle('));
@@ -29,19 +29,30 @@ function fixture({ failSave = false, manualActive = false } = {}) {
   // Execute the actual startup snapshot expression, with a credential-bearing node.
   const session = vm.runInNewContext(main.match(/session = \{ connected: true,[^\n]+/)[0], { activeNode: active, Date });
   session.upSpeed = 123; session.downSpeed = 456;
-  const tracker = createReconnectTracker({ createConfig }); tracker.started(createConfig(state));
+  let timer = null, handle, restarts = 0;
+  const tracker = createReconnectTracker({
+    createConfig, isBusy: () => context.busy,
+    setTimer: (fn, delay) => timer = { fn, delay }, clearTimer: () => { timer = null; },
+    reconnect: () => { restarts++; return handle('automaticReconnect'); }
+  });
+  tracker.started(createConfig(state));
   let saves = 0;
   const forbidden = () => assert.fail('Saved edits must not touch the live core, system proxy, or runtime file');
-  const context = { state, session, busy: false, testProgress: { running: false }, sourceEdits, nodeManager, subscriptionApi, websiteRules, setProgramRule,
+  const context = { state, session, busy: false, quitting: false, operationDone: null, disconnectRequested: false, connection: {},
+    reconnectTracker: tracker, sameLine, testProgress: { running: false }, sourceEdits, nodeManager, subscriptionApi, websiteRules, setProgramRule,
+    controllerPort: 19090, core: { active: { port: 17890 }, cancel() {} }, portAvailable: async () => {},
     URL, Date, randomBytes: () => ({ toString: () => 'generated' }), importReport: null,
     fetchSubscription: async () => ({ body: 'http://replacement.example:9090#Replacement', usage: null }),
     save: async () => { saves++; if (failSave) throw new Error('disk failure'); },
-    view: () => ({ ...context.state, session: context.session, reconnectRequired: tracker.required(context.state, context.session.connected) }), broadcast() {}, log() {},
+    view: () => ({ ...context.state, session: context.session, reconnectRequired: tracker.needsRestart }), broadcast() {}, log() {},
+    runConnection: async () => { await context.stop(); await context.start(); },
     start: forbidden, stop: forbidden, applyProxy: forbidden, recoverProxy: forbidden, controller: forbidden,
     fs: { writeFile: forbidden, rename: forbidden, rm: forbidden }, exec: forbidden, spawn: forbidden };
   vm.runInNewContext(importSource, context);
-  const handle = vm.runInNewContext(`(${handleSource})`, context);
-  return { context, state, session, handle, tracker, saves: () => saves };
+  vm.runInNewContext(main.slice(main.indexOf('function beginOperation('), main.indexOf('async function applyAutomaticUsage(')), context);
+  handle = vm.runInNewContext(`(${handleSource})`, context);
+  return { context, state, session, handle, tracker, saves: () => saves, timer: () => timer, restarts: () => restarts,
+    fire: () => { const job = timer; timer = null; return job?.fn(); } };
 }
 const activeNodeEdits = [
   { id: 'active', name: 'Updated', host: 'next.example', port: 8443 },
@@ -64,6 +75,117 @@ const edits = [
   ['toggleRule', 'program'],
   ['deleteRule', 'program']
 ];
+test('rapid routing and settings edits coalesce, wait for a busy operation and use the final saved config', async () => {
+  const f = fixture(), calls = [];
+  f.context.runConnection = async kind => {
+    const config = createConfig(f.context.state);
+    calls.push([kind, f.saves(), config.inbounds[0].listen_port]);
+    f.tracker.started(config);
+  };
+  await f.handle('setProgramRule', { process: 'browser.exe', action: 'reject' });
+  const first = f.timer();
+  await f.handle('setWebsiteRule', { domain: 'example.com', action: 'proxy' });
+  assert.notEqual(f.timer(), first);
+  await f.handle('settings', { mixedPort: 17892 });
+  await f.handle('settings', { bypassLan: false });
+  const last = f.timer();
+  assert.equal(last.delay, 650);
+  await f.handle('editNode', { id: 'spare', name: 'rename' });
+  assert.equal(f.timer(), last);
+  f.context.busy = true;
+  await f.fire();
+  assert.equal(f.timer().delay, 120);
+  assert.equal(calls.length, 0);
+  f.context.busy = false;
+  await f.fire();
+  assert.deepEqual(calls, [['automatic', 5, 17892]]);
+  assert.equal(f.tracker.pending, false);
+  assert.equal(f.tracker.needsRestart, false);
+});
+test('automatic reconnect honours undo, manual disconnect, disabled preference and explicit apply', async () => {
+  const f = fixture(), calls = [];
+  f.context.runConnection = async kind => { calls.push(kind); f.tracker.started(createConfig(f.context.state)); };
+  await f.handle('toggleRule', 'program');
+  assert.ok(f.tracker.pending);
+  await f.handle('toggleRule', 'program');
+  assert.equal(f.tracker.pending, false);
+  await f.handle('settings', { bypassLan: false });
+  await f.handle('settings', { autoReconnect: false });
+  assert.equal(f.tracker.pending, false);
+  await f.handle('toggleRule', 'program');
+  assert.equal(f.tracker.pending, false);
+  assert.ok(f.tracker.needsRestart);
+  await f.handle('reconnect');
+  assert.deepEqual(calls, ['reconnect']);
+  await f.handle('toggleRule', 'program');
+  await f.handle('settings', { autoReconnect: true });
+  assert.ok(f.tracker.pending);
+  f.context.stop = async () => { f.tracker.stopped(); f.session.connected = false; };
+  await f.handle('disconnect');
+  await f.fire();
+  await f.handle('toggleRule', 'program');
+  assert.equal(f.tracker.pending, false);
+  assert.equal(f.restarts(), 0);
+});
+test('failed automatic restart waits for an explicit retry or new network change, never retries on metadata', async () => {
+  const f = fixture();
+  f.context.runConnection = async () => { throw new Error('preflight failed'); };
+  await f.handle('toggleRule', 'program');
+  await assert.rejects(f.fire(), /preflight/);
+  assert.ok(f.tracker.needsRestart);
+  await f.handle('settings', { closeToTray: false });
+  await f.handle('editNode', { id: 'active', name: 'updated' });
+  assert.equal(f.timer(), null);
+  await f.handle('settings', { bypassLan: false });
+  assert.ok(f.tracker.pending);
+});
+test('removing or replacing the connected source cancels queued work and cannot pick a fallback silently', async () => {
+  for (const method of ['deleteSubscription', 'refreshSubscription']) {
+    const f = fixture();
+    await f.handle('toggleRule', 'program');
+    await f.handle(method, 'source');
+    await f.handle('settings', { bypassLan: false });
+    assert.equal(f.tracker.pending, false);
+    assert.ok(f.tracker.needsRestart);
+    await assert.rejects(f.handle('reconnect'), /手动选择/);
+    assert.equal(f.session.nodeId, 'active');
+  }
+});
+test('failed connected settings and selection writes preserve session and original saved values', async () => {
+  const f = fixture({ failSave: true });
+  for (const [method, payload] of [['settings', { autoReconnect: false }], ['settings', { mixedPort: 17891 }], ['selectNode', 'spare']]) {
+    await assert.rejects(f.handle(method, payload), /disk failure/);
+    assert.equal(f.context.state, f.state);
+    assert.equal(f.tracker.pending, false);
+  }
+  f.context.portAvailable = async () => { throw new Error('port busy'); };
+  await assert.rejects(f.handle('settings', { mixedPort: 17901 }), /port busy/);
+  await assert.rejects(f.handle('settings', { mixedPort: 19090 }), /19090/);
+  f.state.terminalProxyBackup = {};
+  await assert.rejects(f.handle('settings', { mixedPort: 17901 }), /终端代理/);
+  assert.equal(f.saves(), 3);
+  assert.equal(f.session.connected, true);
+});
+test('a pending port change cannot redirect new terminal sessions to the inactive port', async () => {
+  const f = fixture();
+  await f.handle('settings', { autoReconnect: false, mixedPort: 17901 });
+  await assert.rejects(f.handle('terminalProxy', true), /先重连/);
+  assert.equal(f.context.core.active.port, 17890);
+});
+test('disconnect requested during persistence wins over any queued reconnect', async () => {
+  const f = fixture(), events = [];
+  let release;
+  f.context.save = () => new Promise(resolve => { release = resolve; });
+  f.context.stop = async () => { events.push('stop'); f.session.connected = false; f.tracker.stopped(); };
+  const save = f.handle('toggleRule', 'program');
+  const disconnect = f.handle('disconnect');
+  assert.equal(f.context.disconnectRequested, true);
+  release();
+  await Promise.all([save, disconnect]);
+  assert.deepEqual(events, ['stop']);
+  assert.equal(f.timer(), null);
+  assert.equal(f.context.busy, false);
+});
 test('node, subscription and routing edits save while connected without altering the running session or config', async () => {
   for (const [method, payload] of edits) {
     const f = fixture(), originalSession = JSON.stringify(f.session), originalConfig = JSON.stringify(createConfig(f.state));

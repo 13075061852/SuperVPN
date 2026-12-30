@@ -1,4 +1,5 @@
 import { parseLink } from './proxy.js';
+import { decodeBase64 } from './text.js';
 import { clashSubscriptionEntries } from './clash-subscription.js';
 import { isInformationName } from './node-manager.js';
 export function isSubscriptionUrl(text) {
@@ -35,7 +36,7 @@ export function parseSubscription(text) {
   if (typeof text !== 'string' || text.length > 2097152) throw new Error('订阅内容过大');
   let body = text.replace(/^\uFEFF/, '').trim();
   if (!body.includes('://') && /^[A-Za-z0-9+/_=\-\s]+$/.test(body)) {
-    try { body = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(body.replace(/\s/g, '').replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))); }
+    try { body = decodeBase64(body.replace(/\s/g, ''), true); }
     catch { throw new Error('订阅 Base64 编码无效'); }
   }
   const isClash = /^\s*proxies\s*:/m.test(body);

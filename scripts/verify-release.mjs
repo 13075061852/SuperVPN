@@ -1,29 +1,52 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createReadStream } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-const yaml = require('js-yaml'), asar = require('@electron/asar');
-const directory = path.resolve(process.argv[2] || 'release');
-const pkg = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
-const metadata = yaml.load(await fs.readFile(path.join(directory, 'latest.yml'), 'utf8'));
-const expected = `SuperVPN-Setup-${pkg.version}.exe`;
-if (metadata.version !== pkg.version || metadata.path !== expected) throw new Error('Release version/path mismatch');
-const installer = path.join(directory, expected), header = await fs.open(installer, 'r');
-try { const bytes = Buffer.alloc(2); await header.read(bytes, 0, 2, 0); if (bytes.toString() !== 'MZ') throw new Error('Invalid installer'); } finally { await header.close(); }
-const hash = createHash('sha512'); for await (const chunk of createReadStream(installer)) hash.update(chunk);
-if (hash.digest('base64') !== metadata.sha512) throw new Error('Installer hash mismatch');
-if (metadata.files?.[0]?.sha512 !== metadata.sha512 || metadata.files[0].size !== (await fs.stat(installer)).size) throw new Error('Update file metadata mismatch');
-await fs.access(installer + '.blockmap');
-const resources = path.join(directory, 'win-unpacked', 'resources');
-const config = yaml.load(await fs.readFile(path.join(resources, 'app-update.yml'), 'utf8'));
-if (config.provider !== 'github' || config.owner !== '13075061852' || config.repo !== 'SuperVPN' || config.private === true || config.token) throw new Error('Unexpected/private update feed');
-const archive = path.join(resources, 'app.asar');
-const packed = JSON.parse(asar.extractFile(archive, 'package.json').toString());
-if (packed.version !== pkg.version || !packed.dependencies['electron-updater']) throw new Error('Packaged updater/version missing');
-for (const file of ['electron/main.cjs', 'desktop/updates.cjs', 'desktop/update-integrity.cjs', 'electron/tray.ico']) if (!asar.extractFile(archive, file).length) throw new Error('Missing app file');
-const files = asar.listPackage(archive);
-if (files.some(file => /(?:^|[\\/])(?:\.env[^\\/]*|state\.bin|proxy-recovery\.json|\.git|id_rsa|[^\\/]*\.(?:pfx|p12))(?:[\\/]|$)/i.test(file))) throw new Error('Private runtime data in app archive');
-for (const file of ['sing-box.exe', 'LICENSE-sing-box', 'LICENSE-GPL-3.0.txt', 'LICENSE-source.txt']) await fs.access(path.join(resources, 'core', file));
-console.log(JSON.stringify({ version: pkg.version, installer: expected, bytes: (await fs.stat(installer)).size, sha512Verified: true, updateFeed: `${config.owner}/${config.repo}`, privateDataExcluded: true }));
+import { pathToFileURL } from 'node:url';
+import { gunzipSync } from 'node:zlib';
+import { parse } from 'yaml';
+import { digest, nativeFiles, stage, verifyStage } from './stage-native.mjs';
+
+export function checkFeed(pkg) {
+  const [feed, ...extra] = pkg.build.publish ?? [];
+  if (extra.length || feed?.provider !== 'github' || feed.owner !== '13075061852' ||
+      feed.repo !== 'SuperVPN' || feed.private || feed.token) throw new Error('Unexpected/private update feed');
+  if (!pkg.scripts['dist:ci'].includes('--prepackaged output/native-stage') || pkg.build.nsis.packElevateHelper !== false) {
+    throw new Error('NSIS must use only the verified native staging area');
+  }
+  return `${feed.owner}/${feed.repo}`;
+}
+
+export async function verifyInstaller(directory, version) {
+  const expected = `SuperVPN-Setup-${version}.exe`;
+  const metadata = parse(await fs.readFile(path.join(directory, 'latest.yml'), 'utf8'));
+  if (metadata.version !== version || metadata.path !== expected) throw new Error('Release version/path mismatch');
+  const installer = path.join(directory, expected);
+  const header = await fs.open(installer, 'r');
+  try {
+    const magic = Buffer.alloc(2);
+    await header.read(magic, 0, 2, 0);
+    if (magic.toString() !== 'MZ') throw new Error('Invalid installer');
+  } finally { await header.close(); }
+  if (await digest(installer, 'sha512') !== metadata.sha512) throw new Error('Installer hash mismatch');
+  const bytes = (await fs.stat(installer)).size;
+  const [file, ...extra] = metadata.files ?? [];
+  if (extra.length || file?.url !== expected || file.sha512 !== metadata.sha512 || file.size !== bytes) {
+    throw new Error('Update file metadata mismatch');
+  }
+  const data = await fs.readFile(installer + '.blockmap');
+  const blockmap = JSON.parse(gunzipSync(data, { maxOutputLength: 32 * 1024 * 1024 }));
+  const [map] = blockmap.files ?? [];
+  if (blockmap.version !== '2' || blockmap.files?.length !== 1 || map.offset !== 0 ||
+      !Array.isArray(map.sizes) || !Array.isArray(map.checksums) ||
+      map.sizes.length !== map.checksums.length || map.sizes.some(n => !Number.isSafeInteger(n) || n <= 0) ||
+      map.sizes.reduce((sum, n) => sum + n, 0) !== bytes) throw new Error('Invalid installer blockmap');
+  return { version, installer: expected, bytes, sha512Verified: true };
+}
+
+if (import.meta.main ?? (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)) {
+  const directory = path.resolve(process.argv[2] || 'release');
+  const pkg = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const updateFeed = checkFeed(pkg);
+  const report = await verifyInstaller(directory, pkg.version);
+  await verifyStage(stage, await nativeFiles());
+  console.log(JSON.stringify({ ...report, updateFeed, nativeStageVerified: true, privateDataExcluded: true }));
+}

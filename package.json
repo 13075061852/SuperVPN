@@ -1,10 +1,9 @@
 {
   "name": "supervpn",
-  "version": "0.6.8",
+  "version": "0.6.9",
   "private": true,
   "description": "A quiet, rule-based Windows proxy client powered by sing-box",
   "type": "module",
-  "main": "electron/main.cjs",
   "author": "SuperVPN",
   "repository": {
     "type": "git",
@@ -20,10 +19,11 @@
     "icons:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-icons.ps1",
     "installer:assets": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer-assets.ps1",
     "dist": "node scripts/build-installer.mjs",
-    "dist:ci": "npm run build && npm run installer:assets && electron-builder --win nsis --x64 --publish never"
+    "dist:ci": "npm run build && npm run installer:assets && npm run native:build && node scripts/stage-native.mjs && electron-builder --win nsis --x64 --prepackaged output/native-stage --publish never",
+    "native:build": "node scripts/rust.mjs build --release --locked --manifest-path src-tauri/Cargo.toml --features installed",
+    "native:test": "node scripts/rust.mjs test --release --locked --manifest-path src-tauri/Cargo.toml --features qa"
   },
   "dependencies": {
-    "electron-updater": "^6.8.11",
     "flag-icons": "^7.6.0",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
@@ -36,33 +36,16 @@
     "electron": "^45.1.0",
     "electron-builder": "^26.0.12",
     "vite": "^6.1.0",
-    "wait-on": "^8.0.2"
+    "wait-on": "^8.0.2",
+    "esbuild": "0.25.12",
+    "electron-updater": "^6.8.11"
   },
   "build": {
     "appId": "app.supervpn.desktop",
     "productName": "SuperVPN",
-    "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "release"
     },
-    "files": [
-      "dist/**/*",
-      "electron/**/*",
-      "desktop/**/*",
-      "shared/**/*",
-      "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "resources/core",
-        "to": "core",
-        "filter": [
-          "sing-box.exe",
-          "LICENSE*",
-          "version.txt"
-        ]
-      }
-    ],
     "publish": [
       {
         "provider": "github",
@@ -95,7 +78,9 @@
       "installerHeader": "resources/installer/header.bmp",
       "installerSidebar": "resources/installer/sidebar.bmp",
       "uninstallerSidebar": "resources/installer/sidebar.bmp",
-      "include": "resources/installer/installer.nsh"
-    }
+      "include": "resources/installer/installer.nsh",
+      "packElevateHelper": false
+    },
+    "electronVersion": "45.1.0"
   }
 }

@@ -1,12 +1,14 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronRight, Gauge, Monitor, Network, Power, RefreshCw, Shuffle } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronRight, Gauge, LoaderCircle, Monitor, Network, Power, RefreshCw, Shuffle } from 'lucide-react';
 import { bridge } from './bridge';
+import { activityLabel } from './ConnectionStatus';
 import CountryFlag from './CountryFlag';
 import NodeSpeedTest from './NodeSpeedTest';
 
 export const bytes = (n = 0) => n < 1024 ? `${Math.round(n)} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
 export default function Dashboard({ data, busy, onAction, onSetting, onNavigate, onImport, duration }) {
   const { session, settings, environment } = data;
+  const activity = activityLabel(data.connection);
   const current = useRef(session), [samples, setSamples] = useState(() => Array.from({ length: 40 }, () => ({ up: 0, down: 0 })));
   const [network, setNetwork] = useState(null), [checking, setChecking] = useState(false), [refresh, setRefresh] = useState(0);
   const gradient = useId().replace(/:/g, '');
@@ -18,13 +20,14 @@ export default function Dashboard({ data, busy, onAction, onSetting, onNavigate,
   useEffect(() => {
     let live = true;
     setNetwork(null);
-    if (!environment.desktop) { setChecking(false); return; }
+    if (!environment.desktop || activity) { setChecking(false); return; }
     setChecking(true);
-    bridge.call('networkInfo').then(value => { if (live) setNetwork(value); })
+    // Allow startup autoconnect to claim the route before probing a direct exit.
+    const timer = setTimeout(() => bridge.call('networkInfo').then(value => { if (live) setNetwork(value); })
       .catch(() => { if (live) setNetwork({ error: '检测失败，点击重试', localIps: [] }); })
-      .finally(() => { if (live) setChecking(false); });
-    return () => { live = false; };
-  }, [environment.desktop, session.connected, session.startedAt, data.mode, settings.outboundMode, settings.defaultAction, refresh]);
+      .finally(() => { if (live) setChecking(false); }), 100);
+    return () => { live = false; clearTimeout(timer); };
+  }, [activity, environment.desktop, session.connected, session.startedAt, data.mode, settings.outboundMode, settings.defaultAction, refresh]);
   const maximum = Math.max(1024, ...samples.map(p => Math.max(p.up, p.down)));
   const line = key => samples.map((p, i) => `${i ? 'L' : 'M'}${(i / 39 * 500).toFixed(1)},${(112 - p[key] / maximum * 92).toFixed(1)}`).join(' ');
   const node = session.connected ? session.node || data.nodes.find(n => n.id === (session.nodeId || data.selectedNodeId)) : data.nodes.find(n => n.id === data.selectedNodeId);
@@ -37,13 +40,13 @@ export default function Dashboard({ data, busy, onAction, onSetting, onNavigate,
   }
   return <div className="dashboard instrument-dashboard">
     <header className="page-header dashboard-heading"><h1>仪表盘</h1><div className="dashboard-current">
-      <span className={`dashboard-status${session.connected ? ' is-connected' : ''}`}>
-        <span className="connection-state">{session.connected ? '已连接' : '未连接'}</span>
-        {session.connected && duration && <span className="session-time" aria-label={`连接时长 ${duration}`}>{duration}</span>}
+      <span className={`dashboard-status${activity ? ' is-working' : session.connected ? ' is-connected' : ''}`}>
+        <span className="connection-state">{activity || (session.connected ? '已连接' : '未连接')}</span>
+        {!activity && session.connected && duration && <span className="session-time" aria-label={`连接时长 ${duration}`}>{duration}</span>}
       </span>
       <button className="current-node-button" title={node?.name || '导入线路'} onClick={() => node ? onNavigate('nodes') : onImport()}><span>{node?.name || '选择线路'}</span><ChevronRight size={14} aria-hidden="true"/></button>
     </div></header>
-    {session.connected && data.reconnectRequired && <div className="reconnect-notice" role="status">设置已更改，需要重连后生效</div>}
+    {!data.connection && session.connected && data.reconnectRequired && <div className="reconnect-notice" role="status">设置已更改，需要重连后生效</div>}
     <section className="instrument-card dashboard-controls" aria-label="连接与出站控制">
       <div className="dashboard-proxy-control"><h2><Shuffle size={17} aria-hidden="true"/>系统代理</h2><button className={`toggle ${proxyOn ? 'on' : ''}`} role="switch" aria-checked={proxyOn} aria-label="系统代理" disabled={busy || (session.connected && data.mode !== 'system')} title={session.connected && data.mode !== 'system' ? '请先断开当前连接' : proxyOn ? '关闭系统代理并断开' : '连接并启用系统代理'} onClick={toggleSystemProxy}><span/></button></div>
       <div className="dashboard-outbound-control"><h2><Network size={17} aria-hidden="true"/>出站模式</h2><div className="outbound-choices" role="radiogroup" aria-label="出站模式">{[{ id: 'rule', name: '规则' }, { id: 'global', name: '全局' }, { id: 'direct', name: '直连' }].map(mode => <button key={mode.id} role="radio" aria-checked={(settings.outboundMode || 'rule') === mode.id} disabled={busy} title={session.connected ? '即时切换，对新连接生效' : mode.name} onClick={() => onSetting('outboundMode', mode.id)}><span className={`mode-radio ${(settings.outboundMode || 'rule') === mode.id ? 'checked' : ''}`}/>{mode.name}</button>)}</div></div>
@@ -75,6 +78,6 @@ export default function Dashboard({ data, busy, onAction, onSetting, onNavigate,
         </section>
         <section className="instrument-card local-ip-panel"><div className="instrument-heading"><h2><Monitor size={17}/>内网 IP</h2></div><div className="network-address" title={network?.localIps?.join('\n')}>{network?.localIps?.join(' · ') || (checking ? '检测中…' : environment.desktop ? '未发现内网地址' : '桌面端可查看')}</div></section>
     </div>
-    <footer className="dashboard-connect"><button className={`button ${session.connected ? 'disconnect-button' : 'primary'}`} disabled={busy} onClick={() => session.connected ? onAction('disconnect') : node ? onAction('connect') : onImport()}><Power size={17}/>{busy ? '处理中…' : session.connected ? '断开连接' : '连接代理'}</button></footer>
+    <footer className="dashboard-connect"><button className={`button ${session.connected ? 'disconnect-button' : 'primary'}`} disabled={busy} onClick={() => session.connected ? onAction('disconnect') : node ? onAction('connect') : onImport()}>{activity ? <LoaderCircle className="progress-spinner" size={17}/> : <Power size={17}/>}{activity || (busy ? '处理中…' : session.connected ? '断开连接' : '连接代理')}</button></footer>
   </div>;
 }
